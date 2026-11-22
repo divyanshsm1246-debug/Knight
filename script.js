@@ -402,12 +402,13 @@ async function handleAuthSubmit(e) {
 // any guest accounts created before this change.)
 
 function signOutUI() {
+  try { termLockNow(true); } catch (e) {}
   stopPreview();
   disconnectAbly(); if (socket) { try { socket.close(); } catch {} socket = null; }
   if (socket) { try { socket.close(); } catch {} socket = null; }
   document.body.classList.remove('is-authed');
   clearSession();
-  location.hash = '';
+  pushRoute('', true);
   $('dashboard').style.display = 'none';
   $$('.knight-page').forEach(p => p.classList.remove('active'));
   $$('.modal-overlay').forEach(m => m.classList.remove('active'));
@@ -619,6 +620,7 @@ const ROUTES = {
   'social':    { page: 'socialPage',        title: 'Social' },
   'notes':     { page: 'notesPage',         title: 'Notes' },
   'arcade':    { page: 'arcadePage',        title: 'Arcade' },
+  'hardware':  { page: 'hardwarePage',      title: 'Hardware' },
   'booster':   { page: 'knightAppPage',   title: 'Knight App' },
   'app':       { page: 'knightAppPage',   title: 'Knight App' },
   'deploy':    { page: 'linkDeployerPage',  title: 'Link Deployer' },
@@ -630,35 +632,63 @@ const PAGE_TO_ROUTE = Object.fromEntries(
 );
 
 let suppressRoute = false;
+var PENDING_ROUTE = null;                         // a deep link opened while signed out; used right after sign-in
+var PATH_MODE = /^https?:$/.test(location.protocol);   // real paths on the web; #hash only when opened as a local file
+
+/** 'terminal/KNT-AB12CD' from either /terminal/KNT-AB12CD or the old #/terminal/KNT-AB12CD */
+function routeRaw() {
+  if (PATH_MODE) { let p = ''; try { p = decodeURIComponent(location.pathname); } catch (e) { p = location.pathname; } p = p.replace(/^\/+|\/+$/g, ''); if (p && !/^index\.html?$/i.test(p)) return p; }
+  return (location.hash || '').replace(/^#\/?/, '');
+}
+function pushRoute(raw, replace) {
+  raw = String(raw || '').replace(/^\/+/, '');
+  if (PATH_MODE) { const url = '/' + raw; if (location.pathname !== url || location.hash) { try { replace ? history.replaceState(null, '', url) : history.pushState(null, '', url); } catch (e) {} } }
+  else { const h = raw ? '#/' + raw : ''; if (location.hash !== h) { if (replace) history.replaceState(null, '', location.pathname + location.search + h); else location.hash = h; } }
+}
+/** For old-style links like '#/project/abc' (notifications, voice, app shortcuts). */
+function gotoRoute(str) { const raw = String(str || '').replace(/^#?\/?/, ''); suppressRoute = false; pushRoute(raw); handleRoute(); }
 
 function navigate(routeName, id) {
   suppressRoute = true;
   const slug = id || (me() ? me().socialId : 'guest');
-  location.hash = '#/' + routeName + '/' + slug;
+  pushRoute(routeName + '/' + slug);
   setTimeout(() => { suppressRoute = false; }, 0);
 }
 
+const NF_TIPS = { home: 'your dashboard', terminal: 'the compiler and live error watch', projects: 'your repositories', project: 'one project (needs its id)', studio: 'discover what others build', comm: 'chat and video with friends', social: 'friends and requests', notes: 'notes, code, mind maps', arcade: 'games', app: 'the Knight App inbox', deploy: 'put a project online', settings: 'settings and your Account ID', hardware: 'circuits and connected devices' };
+function lev(a, b) { const m = a.length, n = b.length, d = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]); for (let j = 1; j <= n; j++) d[0][j] = j; for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[m][n]; }
 function show404(badPath) {
   $$('.knight-page').forEach(p => p.classList.remove('active'));
   $('dashboard').style.display = 'none';
-  const page = $('notFoundPage');
-  $('notFoundPath').textContent = badPath || location.hash || '/';
+  const au = $('auth'); if (au) au.style.display = 'none';
+  const page = $('notFoundPage'), shown = badPath || ('/' + routeRaw());
+  $('notFoundPath').textContent = location.origin + shown;
+  const first = String(shown).replace(/^\/+/, '').split('/')[0].toLowerCase();
+  const best = Object.keys(ROUTES).map(k => [k, lev(first, k)]).sort((a, b) => a[1] - b[1])[0];
+  const sg = $('nfSuggest'), id = me() ? me().socialId : 'guest';
+  if (sg) { if (best && first && best[1] <= 3) { sg.style.display = 'block'; sg.innerHTML = 'Did you mean <a onclick="gotoRoute(\'' + best[0] + '/' + id + '\')">/' + best[0] + '</a>?'; } else sg.style.display = 'none'; }
+  const list = $('nfRoutes'); if (list) list.innerHTML = Object.keys(NF_TIPS).map(k => `<a onclick="gotoRoute('${k}/${id}')"><code>/${k}/<i>your-id</i></code><span>${NF_TIPS[k]}</span></a>`).join('');
   page.classList.add('active');
+  document.title = '404 · Page not found · Knight';
   window.scrollTo(0, 0);
   updateServerButtonContext(null);
 }
 
 function handleRoute() {
   if (suppressRoute) return;
-  if (!me()) return;                       // routing only applies once signed in
+  const raw = routeRaw();
+  if (raw) {                                   // unknown addresses get the 404 page, signed in or not
+    const [rn] = raw.split('/');
+    if (!ROUTES[rn]) { show404('/' + raw); return; }
+  }
+  if (!me()) { if (raw) PENDING_ROUTE = raw; return; }     // known page but not signed in: remember it for after sign-in
+  document.title = 'Knight';
 
-  const raw = (location.hash || '').replace(/^#\/?/, '');
-  if (!raw) { openDashboard(); return; }
+  if (!raw) { pushRoute('home/' + me().socialId, true); openDashboard(); return; }
 
   const [routeName, id] = raw.split('/');
   const route = ROUTES[routeName];
-
-  if (!route) { show404('/' + raw); return; }
+  if (routeName !== 'project' && id !== me().socialId) pushRoute(routeName + '/' + me().socialId, true);   // the ID in the address is always yours
 
   if (routeName === 'home') { openDashboard(); return; }
 
@@ -681,7 +711,10 @@ function openDashboard() {
   updateServerButtonContext(null);
 }
 
-function goHome() { navigate('home'); openDashboard(); }
+function goHome() {
+  if (!me()) { $('notFoundPage').classList.remove('active'); const au = $('auth'); if (au) au.style.display = ''; pushRoute('', true); document.title = 'Knight'; return; }
+  navigate('home'); openDashboard();
+}
 
 /* ---------------------------------------------------------------------------
    8. PAGE OPEN / CLOSE
@@ -719,10 +752,12 @@ function openKnightPage(pageId, fromRouter = false) {
     commPage:         renderCommPage,
     notesPage:        () => loadEmbed('notesFrame'),
     arcadePage:       () => loadEmbed('arcadeFrame'),
+    hardwarePage:     () => renderHardware(),
     knightAppPage:  renderKnightApp,
     linkDeployerPage: renderLinkDeployer,
     settingsPage:      () => { renderAccountCard(); renderSettings(); },
     terminalPage:     () => {
+      showTermLock();
       renderTermWebsiteList();
       if (terminalProjectId && DB.data().projects[terminalProjectId]) {
         openTerminalWorkspace(terminalProjectId);
@@ -749,6 +784,7 @@ function unloadEmbeds() {
   ['notesFrame', 'arcadeFrame'].forEach(id => { const f = $(id); if (f && f.getAttribute('src')) f.setAttribute('src', 'about:blank'), f.removeAttribute('src'); });
 }
 function closeKnightPage(pageId) {
+  if (pageId === 'terminalPage') { try { termLockNow(true); } catch (e) {} }   // leaving the terminal locks it
   if (typeof APP_LOCK !== 'undefined' && APP_LOCK && pageId === 'knightAppPage') return;   // nowhere else to go in the app
   const p = $(pageId);
   if (p) p.classList.remove('active');
@@ -798,6 +834,7 @@ function enterApp(user, { fresh = false } = {}) {
   refreshProfileFromServer();
   refreshAiStatus();
 
+  if (PENDING_ROUTE) { const r = PENDING_ROUTE; PENDING_ROUTE = null; pushRoute(r, true); handleRoute(); return; }
   if (fresh) {
     const def = DB.prefs().defaultPage;
     if (def && $(def)) { openKnightPage(def); return; }
@@ -1035,6 +1072,7 @@ function resendPendingFriendRequests() {
 /** One-off messages from other devices (friend requests, acceptances). */
 function handleSignal(msg) {
   const data = msg.data || {};
+  if (msg.kind === 'rtc') { handleRtcSignal(msg); return; }
   if (msg.kind === 'friend-request' && data.socialId) {
     const from = importRemoteUser(data); if (!from) return;
     const d = DB.data();
@@ -1445,9 +1483,9 @@ function openNotification(id) {
   renderNotifBadge();
 
   // Only navigate if the route actually goes somewhere.
-  if (n.route && n.route !== location.hash) {
+  if (n.route) {
     closeModal('notificationsModal');
-    location.hash = n.route;
+    gotoRoute(n.route);
   }
 }
 
@@ -2353,17 +2391,20 @@ const socketRooms = new Set();
 let socketReconnectTimer = null;
 
 function socketReady() {
-  return !!(socket && socket.readyState === (window.WebSocket ? WebSocket.OPEN : 1));
+  return !!(socket && socket.readyState === 1);
 }
 
 function connectKnightSocket() {
-  if (!WS_BASE || !me() || typeof WebSocket === 'undefined') return null;
-  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return socket;
+  if ((!WS_BASE && !supaConfigured()) || !me() || typeof WebSocket === 'undefined') return null;
+  if (socket && (socket.readyState === 1 || socket.readyState === 0)) return socket;
 
   try {
+    if (supaConfigured()) { socket = new SupabaseSocket(mySid(), me().username); }
+    else {
     const url = WS_BASE + '/ws/knight?key=' + encodeURIComponent(WS_SERVER_KEY)
       + '&userId=' + encodeURIComponent(mySid()) + '&username=' + encodeURIComponent(me().username);
     socket = new WebSocket(url);
+    }
   } catch (e) {
     console.warn('[Knight] could not open websocket', e);
     return null;
@@ -2513,6 +2554,7 @@ function openChatWith(userId) {
   if (ablyAvailable()) joinAblyChatRoom(room);
   else joinSocketRoom(room);
   renderThread();
+  renderCallButton();
 }
 
 function renderThread() {
@@ -3202,8 +3244,9 @@ self.onmessage = async () => {
 async function runRemote(lang, code, stdin) {
   const payload = JSON.stringify({ language: lang, code, stdin });
   if (API_BASE) {
-    const r = await fetch(API_BASE + '/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload });
+    const r = await fetch(API_BASE + '/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Terminal-Token': TERM.token || '' }, body: payload });
     const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { termLockNow(true); throw new Error('The terminal is locked. Enter the PIN to unlock it.'); }
     if (!r.ok) throw new Error(j.error || ('The Knight backend answered ' + r.status + '.'));
     return j;
   }
@@ -3211,6 +3254,7 @@ async function runRemote(lang, code, stdin) {
 }
 
 async function runCodeUI() {
+  if (!termUnlocked()) { showTermLock(); toast('Unlock the terminal with the PIN first.', true); return; }
   let lang = $('termLanguage').value; lang = LANG_ALIASES[lang] || lang;
   const code = $('termCodeInput').value;
   const stdin = ($('termStdin') && $('termStdin').value) || '';
@@ -5131,7 +5175,7 @@ function wipeAllStorageUI() {
   if (!confirm('Really wipe everything? Type-to-confirm skipped for speed — this is your last check.')) return;
   [LS.users, LS.session, LS.data, LS.prefs].forEach(k => localStorage.removeItem(k));
   toast('Local storage cleared.');
-  location.hash = '';
+  pushRoute('', true);
   location.reload();
 }
 
@@ -5904,39 +5948,19 @@ function loadCloudConfig() {
   WS_BASE = clean(pick(p.wsBase, site.wsBase));
   WS_SERVER_KEY = pick(p.wsServerKey, site.wsServerKey) || 'knight_ws_7f3a9c2e1b8d4f6a0c5e9b2d7a1f4c8e';
   ABLY_KEY = pick(p.ablyKey, site.ablyKey) || null;
+  SUPA.url = clean(pick(p.supabaseUrl, site.supabaseUrl)) || ''; SUPA.key = pick(p.supabaseKey, site.supabaseKey) || '';
+  if (/^sb_secret_|service_role/.test(SUPA.key)) { console.error('[Knight] A Supabase SECRET key was put in the website. It was ignored. Only the publishable key belongs here.'); SUPA.key = ''; SUPA.url = ''; }
   // Built-in multiplayer: the Java backend serves the WebSocket itself, so no extra URL is needed.
+  // Phones and https sites refuse mixed content, so an http address for the backend is upgraded to https (and ws to wss).
+  if (location.protocol === 'https:') {
+    if (API_BASE && /^http:\/\//i.test(API_BASE) && !/^http:\/\/(localhost|127\.)/i.test(API_BASE)) API_BASE = API_BASE.replace(/^http:/i, 'https:');
+    if (WS_BASE && /^ws:\/\//i.test(WS_BASE)) WS_BASE = WS_BASE.replace(/^ws:/i, 'wss:');
+  }
   // Running the site on your own computer? Default to the local backend (change the port if yours differs).
   if (!API_BASE && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) API_BASE = 'http://localhost:8080';
   if (!WS_BASE && !ABLY_KEY && API_BASE) WS_BASE = API_BASE.replace(/^http/i, 'ws');
 }
 
-async function testCloudConnectionUI() {
-  const status = $('cloudConnectionStatus');
-  const say = (text, color) => { if (status) { status.textContent = text; status.style.color = color || 'var(--text-tertiary)'; } };
-
-  const parts = [];
-  if (ABLY_KEY) parts.push('Ably key set');
-  if (WS_BASE) parts.push('WebSocket server set');
-
-  if (!API_BASE) {
-    say('Running on this device only. Multiplayer turns on once the site is connected to its server.');
-    return;
-  }
-
-  // Free hosts (Render) sleep after ~15 minutes idle; the first request wakes
-  // them, which can take up to a minute. Retry instead of reporting a false failure.
-  const attempts = 6;
-  for (let i = 1; i <= attempts; i++) {
-    say(i === 1 ? 'Checking ' + API_BASE + '…' : 'Waking the backend up (free hosts sleep when idle) — try ' + i + '/' + attempts + '…');
-    const result = await DB.server('/api/health', { timeoutMs: 12000 });
-    if (result) {
-      say('Connected. Multiplayer is live.', 'var(--accent-green)');
-      return;
-    }
-    if (i < attempts) await new Promise(r => setTimeout(r, 6000));
-  }
-  say('Could not reach the server right now. It may be waking up; try again in a minute.', 'var(--accent-coral)');
-}
 
 function renderCloudConfigStatus() {
   const apiInput = $('cloudApiBaseInput'), wsInput = $('cloudWsBaseInput'),
@@ -6044,6 +6068,7 @@ function boot() {
   bindPrefToggles();
   setupKeyboard();
   window.addEventListener('hashchange', handleRoute);
+  window.addEventListener('popstate', handleRoute);
 
   // Live cross-tab updates
   bus.on(({ type }) => {
@@ -6080,6 +6105,7 @@ function boot() {
   $('auth').style.display = 'flex';
   $('dashboard').style.display = 'none';
   setAuthMode('signin');
+  handleRoute();        // a bad address shows the 404 page; a good one is remembered until you sign in
 }
 
 document.addEventListener('DOMContentLoaded', boot);
@@ -6642,8 +6668,8 @@ Object.assign(window, {
   testCloudConnectionUI, clearTermRuntimeLog, openInfoPage, closeInfoPage, aboutAiAsk,
   runCompareUI, liveClear, setIssueFilter, openIssueView, newIssueUI, issueCommentUI, issueStateUI, setPullFilter, openPullView, newPullUI, prCommentUI, mergePullUI, closePullUI, createReadmeUI,
   installKnightApp, enableAppNotifications, knightAppNotify, kappReply, kappSend, kappPreview, kappPreviewSize, kappToggleItem, kappDismiss, kappGoRoute, kappOpenProject, renderKnightApp,
-  handleSpoken, voiceTypeSubmit, toggleWake, askPermission, askAllPermissions, openWebsiteFromApp, refreshKnight,
-  showFollowPrompt, knightOpenFullSite, knightBackToApp, refreshDiagnostics, runBenchUI, applyBoost, openBusinessUI, businessSubmit, openAccountUI, openAccountSubmit, acctOpenPeek, copyText, makeOfflineKey, renderAccountCard, termGotoLine, checkTermCodeUI,
+  termUnlockSubmit, termLockNow, micAskContinue, micAskCancel, micAllow, micTest, setVoiceLang, deskSet, deskAskMic, deskTest, handleSpoken, voiceTypeSubmit, toggleWake, askPermission, askAllPermissions, openWebsiteFromApp, refreshKnight,
+  showFollowPrompt, knightOpenFullSite, knightBackToApp, refreshDiagnostics, runBenchUI, applyBoost, hwTab, hwAddPart, hwPreset, hwClear, hwSet, hwRotate, hwDelete, hwAskAI, hwSerialConnect, hwSerialClose, hwSerialSend, hwSerialReset, hwUsbConnect, hwBtConnect, hwAnalyzePaste, hwUseLive, hwAskAIDevice, renderHardware, startCall, acceptIncomingCall, declineIncomingCall, endCall, callToggle, callShareScreen, onCodeInput, callLangChange, callRun, callPickFile, callSaveFile, continueAsGuest, gotoRoute, openBusinessUI, businessSubmit, openAccountUI, openAccountSubmit, acctOpenPeek, copyText, makeOfflineKey, renderAccountCard, termGotoLine, checkTermCodeUI,
   openFeedbackUI, submitFeedbackUI, setFeedbackRating, deleteDeployedSiteUI,
   generateAiProjectFilesUI, generateNewProjectFilesUI, toggleAiFile, toggleAiPreview, discardAiProposal,
   applyAiProposalUI, saveAiSettingsUI, clearAiKeyUI, testAiUI, savePuterSettingsUI, testPuterUI, puterConnectUI, deleteProjectUI,
@@ -7672,7 +7698,7 @@ async function installKnightApp() {
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); KAPP.deferred = e; if ($('kappBody')) renderKnightApp(); });
 window.addEventListener('appinstalled', () => { KAPP.deferred = null; toast('Knight App installed. Open it from your apps.'); if ($('kappBody')) renderKnightApp(); });
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'open-inbox') { openKnightPage('knightAppPage'); KAPP.tab = 'inbox'; renderKnightApp(); kappFocusItem(e.data.id, e.data.reply); } });
 }
 /* the website and the installed app are the same origin: they talk over a BroadcastChannel */
@@ -7707,6 +7733,7 @@ function renderKnightApp() {
         <div id="kappLink" class="kapp-link"></div></div>
       <div class="kapp-hero-actions">
         ${installed ? '<span class="kapp-pill on">Installed</span>' + (APP_LOCK ? '<button class="nav-cta" onclick="knightOpenFullSite()">Open full website</button><button class="nav-cta" onclick="signOutUI()">Sign out</button>' : '<button class="nav-cta" onclick="knightBackToApp()">Back to app view</button>') : `<button class="nav-cta btn-golden" onclick="installKnightApp()">Install Knight App</button>`}
+        ${(!window.knightDesktop && desktopDownloadUrl()) ? `<a class="nav-cta" style="text-decoration:none" href="${esc(desktopDownloadUrl())}" target="_blank" rel="noopener">Download for desktop</a>` : ''}
         ${perm === 'granted' ? '<span class="kapp-pill on">Notifications on</span>' : `<button class="nav-cta" onclick="enableAppNotifications()">${perm === 'denied' ? 'Notifications blocked' : 'Turn on notifications'}</button>`}
       </div></div>
     <div class="kapp-tabs">${kappTabs().map(([k, l]) => `<button class="${KAPP.tab === k ? 'on' : ''}" onclick="KAPP.tab='${k}';renderKnightApp()">${l}${k === 'inbox' && unread ? `<span class="kapp-count">${unread}</span>` : ''}</button>`).join('')}</div>`;
@@ -7735,7 +7762,7 @@ function renderKappInbox() {
 function kappToggleItem(id) { const list = appInbox(), it = list.find(x => x.id === id); if (it && !it.read) { it.read = true; appSaveInbox(list); } const el = $('kitem-' + id); if (el) { el.classList.remove('unread'); el.classList.toggle('open'); } }
 function kappFocusItem(id, reply) { const el = $('kitem-' + id); if (!el) return; el.classList.add('open'); el.scrollIntoView({ block: 'center' }); if (reply) { const i = $('kreply-' + id); i && i.focus(); } }
 function kappDismiss(id) { appSaveInbox(appInbox().filter(x => x.id !== id)); renderKnightApp(); }
-function kappGoRoute(r) { if (r && r.startsWith('#/')) location.hash = r; closeKnightPage('knightAppPage'); }
+function kappGoRoute(r) { if (r && r.startsWith('#/')) gotoRoute(r); else closeKnightPage('knightAppPage'); }
 function kappOpenProject(pid) { closeKnightPage('knightAppPage'); openProjectDetail(pid); }
 const KAPP_SYSTEM = 'You are Knight AI inside the Knight App, a friendly senior engineer. Answer briefly and concretely. When you write code, put it in fenced blocks. If the person asks you to build or change a project, tell them which files you would change and offer to do it in the project\'s Knight_Ai tab.';
 async function kappReply(id) {
@@ -7913,8 +7940,8 @@ function showFollowPrompt() {
 
 /* The installed app is a focused mailbox: Inbox, Ask Knight AI, previews and device tools. */
 var APP_LOCK = APP_MODE === 'app' && !(function () { try { return sessionStorage.getItem('knight_full'); } catch (e) { return false; } })();
-function knightOpenFullSite() { try { sessionStorage.setItem('knight_full', '1'); } catch (e) {} location.hash = ''; location.reload(); }
-function knightBackToApp() { try { sessionStorage.removeItem('knight_full'); } catch (e) {} location.hash = '#/app'; location.reload(); }
+function knightOpenFullSite() { try { sessionStorage.setItem('knight_full', '1'); } catch (e) {} pushRoute('', true); location.reload(); }
+function knightBackToApp() { try { sessionStorage.removeItem('knight_full'); } catch (e) {} pushRoute('app', true); location.reload(); }
 if (APP_LOCK) document.documentElement.classList.add('app-lock');
 
 /* ----- device diagnostics ----- */
@@ -8013,19 +8040,19 @@ function renderKappDevice() {
 /* ===========================================================================
    HEY KNIGHT: voice + typed commands, permissions, and app -> website control
 =========================================================================== */
-var VOICE = { rec: null, on: false, awake: false, awakeTimer: null, speak: true, log: [], pending: {}, supported: !!(window.SpeechRecognition || window.webkitSpeechRecognition) };
+var VOICE = { speaking: false, rec: null, on: false, awake: false, awakeTimer: null, speak: true, log: [], pending: {}, supported: !!(window.SpeechRecognition || window.webkitSpeechRecognition) };
 var PAGE_WORDS = [
-  [/terminal|compiler|code editor/, 'terminalPage', 'the terminal'], [/notes?\b|notebook/, 'notesPage', 'Notes'], [/arcade|games?\b/, 'arcadePage', 'the Arcade'],
-  [/project|repo|repositor/, 'projectsPage', 'your projects'], [/studio|discover|explore/, 'studioPage', 'the Studio'], [/chat|messages?|communicat/, 'commPage', 'chat'],
-  [/social|friends?/, 'socialPage', 'Social'], [/settings?/, 'settingsPage', 'Settings'], [/deploy|link/, 'linkDeployerPage', 'the Link Deployer'],
-  [/inbox|app\b|mail/, 'knightAppPage', 'your inbox'], [/home|dashboard|main/, 'home', 'the dashboard'],
+  [/\bhardware\b|\bcircuits?\b|\belectronics\b/, 'hardwarePage', 'Hardware'], [/\bterminal\b|\bcompiler\b|\bcode editor\b/, 'terminalPage', 'the terminal'], [/\bnotes?\b|\bnotebook\b/, 'notesPage', 'Notes'], [/\barcade\b|\bgames?\b/, 'arcadePage', 'the Arcade'],
+  [/\bprojects?\b|\brepos?\b|\brepositor/, 'projectsPage', 'your projects'], [/\bstudio\b|\bdiscover\b|\bexplore\b/, 'studioPage', 'the Studio'], [/\bchat\b|\bcommunicat/, 'commPage', 'chat'],
+  [/\bsocial\b|\bfriends?\b/, 'socialPage', 'Social'], [/\bsettings?\b/, 'settingsPage', 'Settings'], [/\bdeploy\b|\blink deployer\b/, 'linkDeployerPage', 'the Link Deployer'],
+  [/\binbox\b|\bknight app\b|\bmail\b/, 'knightAppPage', 'your inbox'], [/\bhome\b|\bdashboard\b/, 'home', 'the dashboard'],
 ];
 var VOICE_ACTIONS = ['open_page', 'boost', 'run_code', 'new_project', 'ask', 'read_inbox', 'time', 'refresh', 'permissions', 'stop_listening', 'fullscreen'];
 var NEEDS_SITE = ['open_page', 'run_code', 'new_project', 'fullscreen'];       // these act on the website, so the app hands them over
 
 function say(text) {
   if (!VOICE.speak || !window.speechSynthesis || !text) return;
-  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(String(text).replace(/[`*#_]/g, '').slice(0, 400)); u.rate = 1.03; speechSynthesis.speak(u); } catch (e) {}
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(String(text).replace(/[`*#_]/g, '').slice(0, 400)); u.rate = 1.03; u.onstart = () => { VOICE.speaking = true; }; u.onend = u.onerror = () => { setTimeout(() => { VOICE.speaking = false; }, 400); }; speechSynthesis.speak(u); } catch (e) {}
 }
 function voiceLog(heard, did, ok) { VOICE.log.unshift({ heard, did, ok: ok !== false, at: Date.now() }); VOICE.log = VOICE.log.slice(0, 12); if ($('knightAppPage') && $('knightAppPage').classList.contains('active') && KAPP.tab === 'voice') renderVoiceLog(); }
 
@@ -8051,6 +8078,7 @@ async function aiIntent(text) {
   const sys = 'You turn a spoken request into ONE JSON object and nothing else. Allowed "action" values: ' + VOICE_ACTIONS.join(', ') + '. ' +
     'open_page needs "page" (one of terminalPage, notesPage, arcadePage, projectsPage, studioPage, commPage, socialPage, settingsPage, linkDeployerPage, knightAppPage, home). ' +
     'boost needs "mode" (balanced, performance, saver, gaming, coding, editing, night). new_project needs "name". ask needs "question". ' +
+    (DESKTOP ? 'device needs "op" (volume with arg up/down/mute, screenshot, lock, open_url with arg https URL, open_app with arg calculator/notepad/files/terminal/settings, hide). ' : '') +
     'If the person is just chatting or asking a question, use {"action":"ask","question":"<their words>"}. Output raw JSON only.';
   const r = await callAI([{ role: 'system', content: sys }, { role: 'user', content: text }]);
   const j = /\{[\s\S]*\}/.exec(r.content); if (!j) return { action: 'ask', question: text };
@@ -8154,37 +8182,9 @@ async function refreshKnight() {
 }
 
 /* ----- wake word: "Hey Knight" ----- */
-function extractWake(text) {
-  const m = /\b(?:hey|hi|ok|okay|hello|yo)[, ]+(?:knight|night|nite|nate)\b[,. ]*(.*)$/i.exec(String(text || ''));
-  return m ? { woke: true, rest: m[1].trim() } : { woke: false };
-}
-function startWake() {
-  if (!VOICE.supported) { toast('This browser cannot listen for “Hey Knight”. Chrome and Edge can; you can still type commands.', true); return; }
-  if (VOICE.on) return;
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = new SR();
-  rec.continuous = true; rec.interimResults = false; rec.lang = navigator.language || 'en-US';
-  rec.onresult = (e) => {
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (!e.results[i].isFinal) continue;
-      const text = e.results[i][0].transcript.trim(); if (!text) continue;
-      const w = extractWake(text);
-      if (w.woke) { setAwake(true); if (w.rest) { setAwake(false); handleSpoken(w.rest); } else { say('Yes?'); } }
-      else if (VOICE.awake) { setAwake(false); handleSpoken(text); }
-    }
-  };
-  rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { VOICE.on = false; toast('Microphone permission is blocked. Allow it in Permissions below.', true); paintVoice(); } };
-  rec.onend = () => { if (VOICE.on) { try { rec.start(); } catch (e) {} } else paintVoice(); };
-  try { rec.start(); VOICE.rec = rec; VOICE.on = true; toast('Listening for “Hey Knight”. Keep this window open.'); } catch (e) { toast('Could not start the microphone.', true); }
-  paintVoice();
-}
-function stopWake() { VOICE.on = false; setAwake(false); try { VOICE.rec && VOICE.rec.stop(); } catch (e) {} paintVoice(); }
+function stopWake() { if (typeof DESKTOP !== 'undefined' && DESKTOP) { stopDesktopWake(); return; } VOICE.on = false; setAwake(false); try { VOICE.rec && VOICE.rec.stop(); } catch (e) {} paintVoice(); }
 function setAwake(v) { VOICE.awake = v; clearTimeout(VOICE.awakeTimer); if (v) VOICE.awakeTimer = setTimeout(() => setAwake(false), 8000); paintVoice(); }
 function toggleWake() { VOICE.on ? stopWake() : startWake(); }
-function paintVoice() {
-  const o = $('voiceOrb'), s = $('voiceState'); if (!o) return;
-  o.className = 'voice-orb' + (VOICE.awake ? ' awake' : VOICE.on ? ' on' : '');
-  if (s) s.textContent = VOICE.awake ? 'Listening… tell me what to do' : VOICE.on ? 'Say “Hey Knight”' : (VOICE.supported ? 'Tap to start listening' : 'Voice not supported here. Type below.');
-}
 function voiceTypeSubmit() { const i = $('voiceText'); const t = (i.value || '').trim(); if (!t) return; i.value = ''; const w = extractWake(t); handleSpoken(w.woke && w.rest ? w.rest : t); }
 
 /* ----- permissions ----- */
@@ -8225,16 +8225,925 @@ function renderVoiceLog() {
   el.innerHTML = VOICE.log.length ? VOICE.log.map(l => `<div class="voice-line ${l.ok ? '' : 'bad'}"><b>“${esc(l.heard)}”</b><span>${esc(String(l.did).slice(0, 220))}</span></div>`).join('') : '<p class="gh-hint">Nothing yet. Try “Hey Knight, open the terminal”.</p>';
 }
 function renderKappVoice() {
-  setTimeout(() => { paintVoice(); renderVoiceLog(); renderPermList(); loadPermStates(); }, 0);
+  setTimeout(() => { paintVoice(); renderVoiceLog(); renderPermList(); loadPermStates(); renderMicStatus(); micState().then((s) => { if (s === 'prompt' && !VOICE.on && !sessionStorage.getItem('knight_mic_hint')) { try { sessionStorage.setItem('knight_mic_hint', '1'); } catch (e) {} toast('Knight needs your microphone to hear “Hey Knight”. Press Allow microphone.'); } }); }, 0);
   const ex = ['open the terminal', 'gaming mode', 'coding mode', 'refresh', 'run my code', 'create project todo app', 'read my inbox', 'what time is it', 'explain closures in one line'];
   return `<div class="voice-panel">
     <div class="voice-top"><button class="voice-orb" id="voiceOrb" onclick="toggleWake()" aria-label="Toggle Hey Knight"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <div><h3>Hey Knight</h3><p id="voiceState">Tap to start listening</p>
         <label class="voice-opt"><input type="checkbox" ${VOICE.speak ? 'checked' : ''} onchange="VOICE.speak=this.checked"> Speak answers aloud</label></div></div>
+    ${renderMicBox()}
     <div class="kapp-reply"><input id="voiceText" placeholder="Or type a command… e.g. open notes" onkeydown="if(event.key==='Enter')voiceTypeSubmit()"><button class="nav-cta btn-golden" onclick="voiceTypeSubmit()">Do it</button></div>
     <div class="voice-chips">${ex.map(x => `<button onclick="handleSpoken('${x}')">${x}</button>`).join('')}</div>
     <button class="nav-cta" id="voiceOpenSite" style="display:none;margin:8px 0" onclick="openWebsiteFromApp()">Open the website</button>
+    ${renderDesktopCard()}
     <h4 class="gh-h">Recent</h4><div id="voiceLog"></div>
-    <h4 class="gh-h">Permissions</h4><p class="gh-hint" style="padding:0 0 8px">Knight can only use what your browser lets it. It cannot control other apps, your files, contacts or system settings.</p>
+    <h4 class="gh-h">Browser permissions</h4><p class="gh-hint" style="padding:0 0 8px">In the browser Knight can only use what the browser allows. For whole-device control use Knight for Desktop above.</p>
     <div id="permList"></div><button class="nav-cta" onclick="askAllPermissions()">Allow all</button></div>`;
+}
+
+/* ===========================================================================
+   KNIGHT FOR DESKTOP: bridge to the desktop shell (whole-device "Hey Knight")
+=========================================================================== */
+(function () {                                   // Knight for Android: same bridge shape as the desktop app
+  if (window.knightDesktop || !window.KnightAndroid) return;
+  const K = window.KnightAndroid, P = (s) => Promise.resolve(JSON.parse(s));
+  window.knightDesktop = { isDesktop: true, platform: 'android', modelUrl: null, extra: K,
+    getState: () => P(K.getState()), setPref: (k, v) => P(K.setPref(k, String(!!v))), askMic: () => Promise.resolve(K.askMic()),
+    run: (op, arg) => Promise.resolve(K.run(op, arg == null ? '' : String(arg))), onHotkey: () => {}, onWakeToggle: () => {} };
+})();
+var DESKTOP = window.knightDesktop || null;
+var IS_ANDROID = !!(DESKTOP && DESKTOP.platform === 'android');
+var DESK = { state: null, vosk: null, ctx: null, stream: null, node: null, loading: false };
+function androidDownloadUrl() { return (window.KNIGHT_CONFIG && window.KNIGHT_CONFIG.androidDownloadUrl) || ''; }
+function desktopDownloadUrl() { return (window.KNIGHT_CONFIG && window.KNIGHT_CONFIG.desktopDownloadUrl) || ''; }
+
+/* One place decides what to do with each finished sentence, whichever engine heard it. */
+function onHeardText(text) {
+  text = String(text || '').trim(); if (!text || VOICE.speaking) return;
+  const w = extractWake(text);
+  if (w.woke) { setAwake(true); if (w.rest) { setAwake(false); handleSpoken(w.rest); } else { say('Yes?'); } }
+  else if (VOICE.awake) { setAwake(false); handleSpoken(text); }
+}
+function loadScriptOnce(src) {
+  return new Promise((res, rej) => { if (document.querySelector('script[data-src="' + src + '"]')) return res(); const s = document.createElement('script'); s.src = src; s.dataset.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
+}
+/** Offline speech (Vosk) so "Hey Knight" works while the window is hidden and without a network. */
+async function startDesktopWake() {
+  if (IS_ANDROID) { toast('On Android, Hey Knight listens in the background. Switch it on in the Knight for Android card below.'); return; }
+  if (VOICE.on) return;
+  if (!(await ensureMic())) return;
+  try {
+    DESK.loading = true; paintVoice();
+    if (!window.Vosk) await loadScriptOnce('vendor/vosk.js');
+    if (!DESK.vosk) { toast('Getting the speech engine ready (first time only, about 40 MB)…'); DESK.vosk = await window.Vosk.createModel(DESKTOP.modelUrl); }
+    DESK.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    DESK.ctx = new AudioContext(); const rec = new DESK.vosk.KaldiRecognizer(DESK.ctx.sampleRate);
+    rec.on('result', (m) => { if (m && m.result && m.result.text) onHeardText(m.result.text); });
+    const src = DESK.ctx.createMediaStreamSource(DESK.stream); DESK.node = DESK.ctx.createScriptProcessor(4096, 1, 1);
+    DESK.node.onaudioprocess = (e) => { try { rec.acceptWaveform(e.inputBuffer); } catch (err) {} };
+    src.connect(DESK.node); DESK.node.connect(DESK.ctx.destination);
+    VOICE.on = true; DESK.loading = false; paintVoice(); toast('Hey Knight is listening' + (DESK.state && DESK.state.prefs.background ? ' over your whole device.' : '.'));
+  } catch (e) {
+    DESK.loading = false; VOICE.on = false; paintVoice();
+    toast('Could not start listening: ' + ((e && e.message) || 'microphone unavailable') + '. Use Ctrl/Cmd+Shift+K to talk instead.', true);
+  }
+}
+function stopDesktopWake() {
+  try { DESK.node && DESK.node.disconnect(); DESK.ctx && DESK.ctx.close(); DESK.stream && DESK.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+  DESK.node = DESK.ctx = DESK.stream = null; VOICE.on = false; setAwake(false); paintVoice();
+}
+if (DESKTOP) {
+  DESKTOP.onHotkey(() => { openKnightPage('knightAppPage'); if (!VOICE.on) startWake(); setAwake(true); say('Yes?'); });          // Ctrl/Cmd+Shift+K = push to talk
+  DESKTOP.onWakeToggle((on) => { on ? startWake() : stopWake(); });
+  DESKTOP.getState().then((s) => { DESK.state = s; if (s.prefs.background && me() && !IS_ANDROID) setTimeout(startWake, 1500); });
+}
+
+/* device jobs (the desktop shell checks the matching permission again before doing anything) */
+function parseDeviceRules(raw) {
+  const t = ' ' + String(raw).toLowerCase().replace(/[.,!?]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  let m;
+  if (/\b(volume up|louder|turn (it|the volume) up)\b/.test(t)) return { action: 'device', op: 'volume', arg: 'up' };
+  if (/\b(volume down|quieter|turn (it|the volume) down)\b/.test(t)) return { action: 'device', op: 'volume', arg: 'down' };
+  if (/\b(mute|unmute|silence)\b/.test(t) && !/mode/.test(t)) return { action: 'device', op: 'volume', arg: 'mute' };
+  if (/\b(screenshot|screen shot|capture (the )?screen)\b/.test(t)) return { action: 'device', op: 'screenshot' };
+  if (/\block (my |the )?(computer|screen|pc|laptop|device)\b/.test(t)) return { action: 'device', op: 'lock' };
+  if (/\b(hide|minimi[sz]e) (knight|yourself)\b/.test(t)) return { action: 'device', op: 'hide' };
+  if ((m = /\bopen (?:the |my )?(youtube|google|gmail|github|instagram|whatsapp web|maps|netflix|spotify)\b/.exec(t))) {
+    const u = { youtube: 'https://www.youtube.com', google: 'https://www.google.com', gmail: 'https://mail.google.com', github: 'https://github.com', instagram: 'https://www.instagram.com/knight_90_code_official/', 'whatsapp web': 'https://web.whatsapp.com', maps: 'https://maps.google.com', netflix: 'https://www.netflix.com', spotify: 'https://open.spotify.com' }[m[1]];
+    return { action: 'device', op: 'open_url', arg: u };
+  }
+  if ((m = /\bopen (?:the |my )?(calculator|notepad|text editor|file manager|files|explorer|finder)\b/.exec(t))) return { action: 'device', op: 'open_app', arg: /calc/.test(m[1]) ? 'calculator' : /note|text/.test(m[1]) ? 'notepad' : 'files' };
+  if (/\bopen (?:the |my )?(terminal|command prompt|settings|system settings)\b.*\b(computer|system|pc|laptop|device)\b|\bopen (?:my )?(?:computer|system|pc|laptop|device) (terminal|settings)\b/.test(t)) return { action: 'device', op: 'open_app', arg: /terminal|prompt/.test(t) ? 'terminal' : 'settings' };
+  return null;
+}
+var _parseRules = parseCommandRules;
+parseCommandRules = function (raw) { if (DESKTOP) { const d = parseDeviceRules(raw); if (d) return d; } return _parseRules(raw); };
+VOICE_ACTIONS.push('device');
+var _exec = executeCommand;
+executeCommand = async function (cmd, heard, replyId) {
+  if (cmd && cmd.action === 'device') {
+    let result;
+    if (!DESKTOP) result = 'That needs Knight for Desktop. Download it from the Hey Knight tab.';
+    else { try { result = await DESKTOP.run(cmd.op, cmd.arg); } catch (e) { result = 'That did not work.'; } }
+    voiceLog(heard || cmd.op, result, !/off|needs|cannot|could not/i.test(result)); say(result); toast(result);
+    if (replyId && KAPP.chan) KAPP.chan.postMessage({ type: 'command-result', id: replyId, text: result, ok: true });
+    return result;
+  }
+  return _exec(cmd, heard, replyId);
+};
+
+/* ----- the card in the Hey Knight tab ----- */
+function renderDesktopCard() {
+  if (!DESKTOP) {
+    const url = desktopDownloadUrl();
+    return `<div class="desk-card"><h4>Hey Knight over your whole device</h4>
+      <p>A website can only listen while its window is open. <b>Knight for Desktop</b> is a real app for Windows, macOS and Linux: it sits in your tray, asks your computer for the microphone, keeps “Hey Knight” listening in the background, and — only if you allow it — opens apps, changes the volume, locks the screen and takes screenshots.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${url ? `<a class="nav-cta btn-golden" style="text-decoration:none" href="${esc(url)}" target="_blank" rel="noopener">Download for Windows / Mac / Linux</a>` : ''}${androidDownloadUrl() ? `<a class="nav-cta btn-golden" style="text-decoration:none" href="${esc(androidDownloadUrl())}" target="_blank" rel="noopener">Download for Android</a>` : ''}${!url && !androidDownloadUrl() ? `<span class="gh-hint" style="padding:0">The installers are not published yet. Build them from the desktop and android folders (see their READMEs) and set desktopDownloadUrl and androidDownloadUrl in config.js.</span>` : ''}</div><p class="gh-hint" style="padding:8px 0 0">iPhone: Apple does not allow any app to listen in the background or control other apps, so this is not possible on iOS.</p></div>`;
+  }
+  setTimeout(paintDesktopCard, 0);
+  return `<div class="desk-card" id="deskCard"><h4>Knight for Desktop</h4><p>Loading…</p></div>`;
+}
+async function paintDesktopCard() {
+  const el = $('deskCard'); if (!el || !DESKTOP) return;
+  try { DESK.state = await DESKTOP.getState(); } catch (e) {}
+  const p = (DESK.state && DESK.state.prefs) || {}, mac = DESK.state && DESK.state.platform === 'darwin', st = DESK.state || {};
+  if (IS_ANDROID) return paintAndroidCard(el, p, st);
+  const row = (k, title, why) => `<label class="desk-row"><div><b>${title}</b><small>${why}</small></div><input type="checkbox" ${p[k] ? 'checked' : ''} onchange="deskSet('${k}', this.checked)"></label>`;
+  el.innerHTML = `<h4>Knight for Desktop <small style="color:var(--text-tertiary);font-weight:400">v${esc((DESK.state && DESK.state.version) || '')}</small></h4>
+    <p>You decide what Knight may do. Everything is off until you switch it on.</p>
+    ${row('background', 'Hey Knight over my whole device', 'Keeps listening from the system tray, even when this window is hidden. Offline: your voice is not sent anywhere.')}
+    ${row('autostart', 'Start Knight when I sign in to my computer', 'So “Hey Knight” is ready without opening anything.')}
+    ${row('control', 'Let Knight open apps, change volume and lock the screen', 'A short fixed list only. It cannot read your files or run anything else.')}
+    ${row('screenshots', 'Let Knight take screenshots', 'Saved in Pictures/Knight when you ask.')}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${mac ? '<button class="nav-cta" onclick="deskAskMic()">Allow microphone (macOS)</button>' : ''}<button class="nav-cta" onclick="deskTest()">Test the microphone</button></div>
+    <p class="gh-hint" style="padding:8px 0 0">Shortcut: <b>Ctrl/Cmd + Shift + K</b> to talk without the wake word. Try: “Hey Knight, volume down”, “open the calculator”, “take a screenshot”, “lock my computer”.</p>`;
+}
+async function deskSet(k, v) {
+  const s = await DESKTOP.setPref(k, v); DESK.state = Object.assign(DESK.state || {}, { prefs: s });
+  if (k === 'background' && !IS_ANDROID) { if (v) { if (!VOICE.on) startWake(); } else if (VOICE.on) stopWake(); }
+  toast(v ? 'Allowed.' : 'Turned off.');
+}
+async function deskAskMic() { const r = await DESKTOP.askMic(); toast('Microphone: ' + r, r !== 'granted'); }
+async function deskTest() { try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); toast('Microphone works.'); } catch (e) { toast('The microphone is blocked. Allow it in your system settings.', true); } }
+
+/* ===========================================================================
+   TERMINAL PIN LOCK + HTTPS HARDENING + CONNECTION CHECK
+   The PIN is verified by the server (KNIGHT_TERMINAL_PIN). It is not in any website file.
+=========================================================================== */
+var TERM = { token: null, exp: 0 };
+try { const t = JSON.parse(sessionStorage.getItem('knight_term') || 'null'); if (t && t.exp > Date.now()) { TERM.token = t.token; TERM.exp = t.exp; } } catch (e) {}
+function termUnlocked() { return !!TERM.token && TERM.exp > Date.now(); }
+function showTermLock() {
+  const el = $('termLock'); if (!el) return;
+  el.style.display = termUnlocked() ? 'none' : 'flex';
+  if (!termUnlocked()) { const i = $('termPin'); if (i) { i.value = ''; setTimeout(() => i.focus(), 60); } const s = $('termPinStatus'); if (s) s.textContent = ''; }
+}
+function termLockNow(silent) {
+  if (TERM.token && API_BASE) { try { fetch(API_BASE + '/api/terminal/lock', { method: 'POST', headers: { 'X-Terminal-Token': TERM.token } }).catch(() => {}); } catch (e) {} }
+  TERM.token = null; TERM.exp = 0; try { sessionStorage.removeItem('knight_term'); } catch (e) {}
+  showTermLock(); if (!silent) toast('Terminal locked.');
+}
+async function termUnlockSubmit() {
+  const st = $('termPinStatus'), btn = $('termPinBtn'), pin = ($('termPin').value || '');
+  if (!pin) { st.textContent = 'Enter the PIN.'; return; }
+  if (!API_BASE) { st.style.color = 'var(--accent-coral)'; st.textContent = 'The terminal needs the server to check your PIN, and it is not connected.'; return; }
+  btn.disabled = true; st.style.color = ''; st.textContent = 'Checking… the first request can take a minute while the server wakes up.';
+  try {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 70000);
+    let res; try { res = await fetch(API_BASE + '/api/terminal/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal, body: JSON.stringify({ pin }) }); }
+    catch (e) { throw new Error('Could not reach the server.'); } finally { clearTimeout(t); }
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || 'The server answered ' + res.status + '.');
+    TERM.token = j.token; TERM.exp = Date.now() + ((j.expiresInSeconds || 1800) - 10) * 1000;
+    try { sessionStorage.setItem('knight_term', JSON.stringify({ token: TERM.token, exp: TERM.exp })); } catch (e) {}
+    $('termPin').value = ''; showTermLock(); toast('Terminal unlocked for 30 minutes.'); try { liveTick(true); } catch (e) {}
+  } catch (e) { st.style.color = 'var(--accent-coral)'; st.textContent = e.message || 'Could not unlock.'; $('termPin').value = ''; }
+  finally { btn.disabled = false; }
+}
+setInterval(() => { if (TERM.token && TERM.exp <= Date.now()) { termLockNow(true); if ($('terminalPage') && $('terminalPage').classList.contains('active')) toast('The terminal locked itself for safety. Enter your PIN again.'); } }, 15000);
+
+/* ---- connection check: tells you in plain words what is wrong ---- */
+async function testCloudConnectionUI() {
+  const box = $('cloudConnectionStatus'); if (!box) return;
+  const rows = []; const paint = () => { box.style.color = ''; box.innerHTML = rows.map(r => `<div class="chk-row ${r.ok ? 'ok' : 'bad'}"><b>${r.ok ? '✓' : '✗'}</b><div>${esc(r.t)}${r.h ? `<small>${esc(r.h)}</small>` : ''}</div></div>`).join(''); };
+  const add = (ok, t, h) => { rows.push({ ok, t, h }); paint(); return ok; };
+  box.innerHTML = '<span style="color:var(--text-tertiary)">Checking…</span>';
+  if (!add(!!API_BASE, API_BASE ? 'Backend address is set: ' + API_BASE : 'No backend address is set.', API_BASE ? '' : 'Copy frontend/config.example.js to config.js and put your Render URL in apiBase.')) return;
+  add(!(location.protocol === 'https:' && /^http:\/\//i.test(API_BASE)), 'Secure connection (https)', 'Phones block a secure site from calling an http address. Use the https:// URL of your backend.');
+  let up = false;
+  try { const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 70000); const r = await fetch(API_BASE + '/api/health', { signal: ctrl.signal }); clearTimeout(t); up = r.ok; add(r.ok, 'Backend is up and this site is allowed to talk to it.', r.ok ? '' : 'The backend answered ' + r.status + '.'); }
+  catch (e) {
+    let reachable = false; try { await fetch(API_BASE + '/api/health', { mode: 'no-cors' }); reachable = true; } catch (e2) {}
+    add(false, reachable ? 'Backend is up but it blocks this website (CORS).' : 'Cannot reach the backend.', reachable ? 'On Render, set KNIGHT_ALLOWED_ORIGINS to ' + location.origin : 'It may still be waking up (free servers sleep). Open ' + API_BASE + '/api/health in a tab, wait for it, and try again.');
+  }
+  if (!up) return;
+  if (me()) { const u = await DB.server('/api/users/' + encodeURIComponent(mySid())); add(!!u, u ? 'Your account (' + mySid() + ') exists on the server.' : 'Your account is not on the server yet.', u ? '' : 'Sign out and sign in again so it is registered.'); }
+  const wsOk = await new Promise((res) => { try { const w = new WebSocket((WS_BASE || API_BASE.replace(/^http/i, 'ws')) + '/ws/knight?userId=check&username=check'); const t = setTimeout(() => { try { w.close(); } catch (e) {} res(false); }, 9000); w.onopen = () => { clearTimeout(t); w.close(); res(true); }; w.onerror = () => { clearTimeout(t); res(false); }; } catch (e) { res(false); } });
+  add(wsOk, wsOk ? 'Live multiplayer connection works.' : 'Live multiplayer connection failed.', wsOk ? '' : 'Add the spring-boot-starter-websocket dependency to pom.xml and redeploy the backend.');
+  try { const r = await fetch(API_BASE + '/api/terminal/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"pin":""}' }); add(r.status === 401, r.status === 401 ? 'Terminal PIN is set on the server.' : 'Terminal PIN is not set on the server.', r.status === 401 ? '' : 'Add KNIGHT_TERMINAL_PIN in the Render dashboard, or the terminal stays locked.'); } catch (e) {}
+}
+
+function paintAndroidCard(el, p, st) {
+  const row = (k, title, why) => `<label class="desk-row"><div><b>${title}</b><small>${why}</small></div><input type="checkbox" ${p[k] ? 'checked' : ''} onchange="deskSet('${k}', this.checked)"></label>`;
+  const chip = (ok, label) => `<span class="perm-st ${ok ? 'granted' : ''}">${label}: ${ok ? 'on' : 'off'}</span>`;
+  el.innerHTML = `<h4>Knight for Android <small style="color:var(--text-tertiary);font-weight:400">v${esc(st.version || '')}</small></h4>
+    <p>Hey Knight can listen over your whole phone and do things for you. Everything is off until you switch it on, and you can switch it off any time.</p>
+    ${row('background', 'Hey Knight over my whole phone', 'A small notification keeps an offline listener running. Your voice never leaves the phone.')}
+    ${row('control', 'Let Knight control my phone', 'Open apps, call and text (you always press send), alarms, flashlight, volume, settings, Back/Home, scrolling and tapping.')}
+    ${row('screenshots', 'Let Knight take screenshots', 'Only when you ask. Needs Accessibility access.')}
+    <div class="diag-actions" style="margin:10px 0">${chip(st.mic === 'granted', 'Microphone')}${chip(!!st.accessibility, 'Accessibility')}${chip(!!st.overlay, 'Display over apps')}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="nav-cta" onclick="DESKTOP.extra.requestAll()">Allow permissions</button>
+      <button class="nav-cta" onclick="DESKTOP.extra.openAccessibilitySettings()">Accessibility settings</button>
+      <button class="nav-cta" onclick="DESKTOP.extra.openOverlaySettings()">Display over other apps</button>
+      <button class="nav-cta" onclick="paintDesktopCard()">Refresh status</button></div>
+    <p class="gh-hint" style="padding:8px 0 0">Try: “Hey Knight, open WhatsApp”, “call Mum”, “set an alarm for 7 am”, “turn on the flashlight”, “go home”, “scroll down”, “take a screenshot”.</p>`;
+}
+/* phone jobs, said the same way as on the phone itself (the app checks permission again before doing anything) */
+var _parseDeviceRulesDesktop = parseDeviceRules;
+parseDeviceRules = function (raw) {
+  if (IS_ANDROID) {
+    const t = ' ' + String(raw).toLowerCase().replace(/[.,!?]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+    let m;
+    if ((m = /\bset (?:an? )?alarm (?:for|at) (\d{1,2})(?::(\d{2}))? ?(am|pm)?/.exec(t))) { let h = +m[1]; const mi = +(m[2] || 0); if (m[3] === 'pm' && h < 12) h += 12; if (m[3] === 'am' && h === 12) h = 0; return { action: 'device', op: 'alarm', arg: h + ':' + mi }; }
+    if ((m = /\bset (?:an? )?timer (?:for )?(\d+) (second|minute|hour)/.exec(t))) return { action: 'device', op: 'timer', arg: String(+m[1] * (m[2] === 'hour' ? 3600 : m[2] === 'minute' ? 60 : 1)) };
+    if (/\b(flashlight|torch|flash light)\b/.test(t)) return { action: 'device', op: 'torch', arg: / off /.test(t) ? 'off' : 'on' };
+    if ((m = /\b(?:send (?:a )?(?:text|message) to|text|message) ([a-z0-9 ]+?) (?:saying|that says|say) (.+)/.exec(t))) return { action: 'device', op: 'text', arg: m[1].trim() + '|' + m[2].trim() };
+    if ((m = /\b(?:call|phone|ring) ([a-z0-9 ]{2,30})/.exec(t))) return { action: 'device', op: 'call', arg: m[1].trim() };
+    if (/\b(pause|play|resume) (?:the )?(?:music|song|video|media)\b/.test(t)) return { action: 'device', op: 'media', arg: 'toggle' };
+    if (/\bgo home\b|\bhome screen\b/.test(t)) return { action: 'device', op: 'home' };
+    if (/\bgo back\b/.test(t)) return { action: 'device', op: 'back' };
+    if (/\brecent apps\b|\bapp switcher\b/.test(t)) return { action: 'device', op: 'recents' };
+    if (/\bquick settings\b/.test(t)) return { action: 'device', op: 'quick_settings' };
+    if (/\b(open|show|pull down) (?:the )?notifications?\b/.test(t)) return { action: 'device', op: 'notifications' };
+    if (/\block (?:the |my )?(?:phone|screen|device)\b/.test(t)) return { action: 'device', op: 'lock' };
+    if (/\bscroll (down|up)\b/.test(t)) return { action: 'device', op: 'scroll', arg: /scroll up/.test(t) ? 'up' : 'down' };
+    if ((m = /\b(?:tap|click|press) (?:on )?(?:the )?(.+)/.exec(t))) return { action: 'device', op: 'click', arg: m[1].trim() };
+    if (/\bread (?:the |my )?screen\b/.test(t)) return { action: 'device', op: 'read_screen' };
+    if ((m = /\bopen (?:the )?(wifi|wi-fi|bluetooth|display|sound)\b/.exec(t))) return { action: 'device', op: 'settings', arg: m[1] };
+  }
+  const d = _parseDeviceRulesDesktop(raw); if (d) return d;
+  if (IS_ANDROID) { const m = /\bopen (?:the |my )?([a-z0-9 ]{2,30})/.exec(' ' + String(raw).toLowerCase().replace(/[.,!?]/g, ' ').replace(/\s+/g, ' ').trim() + ' '); if (m && !PAGE_WORDS.some(([re]) => re.test(m[1])) && !/ on my phone/.test(raw)) return { action: 'device', op: 'open_app', arg: m[1].trim() }; }
+  return null;
+};
+
+
+/* ---- Guest mode: a real, throwaway account, no sign-up. Works offline; registers with the server when it can. ---- */
+async function continueAsGuest() {
+  const tag = Math.random().toString(36).slice(2, 6).toUpperCase();
+  const email = ('guest-' + Date.now().toString(36) + tag + '@guest.knight').toLowerCase();
+  const rnd = Array.from(crypto.getRandomValues(new Uint8Array(24))).map(b => b.toString(16).padStart(2, '0')).join('');
+  const users = DB.users();
+  const user = newUserRecord({ email, username: 'Guest-' + tag, role: 'Guest', passHash: rnd, guest: true });
+  users[email] = user; DB.saveUsers(users);
+  setSession(user.id, true);
+  enterApp(user, { fresh: true });
+  toast('You are a guest. Create an account any time to keep your work everywhere.');
+  if (API_BASE) {
+    try {
+      const r = await DB.server('/api/auth/guest', { method: 'POST', authEmail: email, body: '{}' });
+      if (r && r.token) { DB.setBackendToken(email, r.token); if (r.user && r.user.socialId) reconcileSocialId(email, r.user, null); }
+    } catch (e) {}
+  }
+}
+
+/* ===========================================================================
+   SUPABASE REALTIME: a second way to connect people (no server of ours needed for chat, presence and calls).
+   Only the PUBLISHABLE key belongs here. Accounts and sign-in stay in script.js + our backend; Supabase is just the connection.
+=========================================================================== */
+var SUPA = { url: '', key: '' };
+function supaConfigured() { return !!(SUPA.url && SUPA.key); }
+function loadSupabaseLib() {
+  if (window.supabase && window.supabase.createClient) return Promise.resolve();
+  return loadScriptOnce('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js');
+}
+function supaSafe(s) { return String(s).replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 120); }
+
+/** Looks like a WebSocket to the rest of Knight (onopen/onmessage/onclose/send/close/readyState) but rides on Supabase Realtime. */
+class SupabaseSocket {
+  constructor(uid, name) { this.uid = uid; this.name = name; this.readyState = 0; this.channels = {}; this.onopen = this.onmessage = this.onclose = this.onerror = null; this._boot(); }
+  async _boot() {
+    try {
+      await loadSupabaseLib();
+      this.client = window.supabase.createClient(SUPA.url, SUPA.key, { auth: { persistSession: false, autoRefreshToken: false }, realtime: { params: { eventsPerSecond: 12 } } });
+      this.lobby = this.client.channel('knight:lobby', { config: { presence: { key: this.uid } } });
+      this.lobby.on('presence', { event: 'sync' }, () => this._emit({ type: 'presence', online: Object.keys(this.lobby.presenceState()) }));
+      await new Promise((res, rej) => {
+        const t = setTimeout(() => rej(new Error('timeout')), 15000);
+        this.lobby.subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') { clearTimeout(t); try { await this.lobby.track({ sid: this.uid, username: this.name, at: Date.now() }); } catch (e) {} res(); }
+          else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') { clearTimeout(t); rej(new Error(status)); }
+        });
+      });
+      this.readyState = 1; if (this.onopen) this.onopen();
+    } catch (e) { this.readyState = 3; if (this.onclose) this.onclose(); }
+  }
+  _emit(m) { if (this.onmessage) this.onmessage({ data: JSON.stringify(m) }); }
+  send(raw) {
+    let m; try { m = JSON.parse(raw); } catch (e) { return; }
+    if (m.type === 'join') return this._join(m.room);
+    if (m.type === 'leave') { const c = this.channels[m.room]; if (c) { this.client.removeChannel(c); delete this.channels[m.room]; } return; }
+    if (m.type === 'ping') return this._emit({ type: 'pong' });
+    if (['chat', 'typing', 'file-update', 'signal'].includes(m.type)) this._broadcast(m);
+  }
+  _join(room) {
+    if (!this.channels[room]) {
+      const ch = this.client.channel('knight:room:' + supaSafe(room), { config: { broadcast: { self: true, ack: false } } });
+      ch.on('broadcast', { event: 'm' }, ({ payload }) => { if (!payload) return; if (payload.from === this.uid && payload.type !== 'chat') return; this._emit(payload); });   // same as the Java server: only chat echoes back to the sender
+      ch.subscribe(); this.channels[room] = ch;
+    }
+    this._emit({ type: 'history', room, messages: [] });
+  }
+  _broadcast(m) {
+    const payload = Object.assign({}, m, { from: this.uid, username: this.name, at: Date.now() }), ch = this.channels[m.room];
+    if (ch) { ch.send({ type: 'broadcast', event: 'm', payload }); return; }
+    const tmp = this.client.channel('knight:room:' + supaSafe(m.room), { config: { broadcast: { self: false, ack: false } } });   // e.g. a friend request to someone else's inbox
+    tmp.subscribe((s) => { if (s === 'SUBSCRIBED') { tmp.send({ type: 'broadcast', event: 'm', payload }); setTimeout(() => { try { this.client.removeChannel(tmp); } catch (e) {} }, 800); } });
+  }
+  close() { try { this.client && this.client.removeAllChannels(); } catch (e) {} this.readyState = 3; if (this.onclose) this.onclose(); }
+}
+
+/* ===========================================================================
+   MICROPHONE: ask for permission first, explain it, listen better, show what was heard
+=========================================================================== */
+var MIC = { state: 'unknown', _resolve: null, _allowed: false, testing: false };
+async function micState() {
+  try { if (navigator.permissions && navigator.permissions.query) { const r = await navigator.permissions.query({ name: 'microphone' }); return r.state; } } catch (e) {}
+  return 'unknown';
+}
+/** Resolves true only when the microphone is really usable. Explains first, then lets the browser or phone ask. */
+async function ensureMic() {
+  if (!window.isSecureContext) { toast('The microphone only works on a secure (https) page.', true); return false; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('This browser cannot use the microphone.', true); return false; }
+  MIC.state = await micState();
+  if (MIC.state === 'granted') return true;
+  if (MIC.state === 'denied') { openModalRaw('micHelpModal'); return false; }
+  MIC._allowed = false;
+  await new Promise((res) => { MIC._resolve = res; openModalRaw('micAskModal'); });
+  return MIC._allowed === true;
+}
+function micAskContinue() {
+  closeModal('micAskModal');
+  navigator.mediaDevices.getUserMedia({ audio: true })
+    .then((s) => { s.getTracks().forEach(t => t.stop()); MIC.state = 'granted'; MIC._allowed = true; toast('Microphone allowed.'); })
+    .catch((e) => { MIC._allowed = false; MIC.state = (e && e.name === 'NotAllowedError') ? 'denied' : 'unknown'; if (MIC.state === 'denied') openModalRaw('micHelpModal'); else toast('Could not open the microphone: ' + ((e && (e.message || e.name)) || 'unknown'), true); })
+    .finally(() => { if (MIC._resolve) MIC._resolve(); MIC._resolve = null; paintVoice(); renderMicStatus(); });
+}
+function micAskCancel() { closeModal('micAskModal'); MIC._allowed = false; if (MIC._resolve) MIC._resolve(); MIC._resolve = null; }
+async function micAllow() { const ok = await ensureMic(); renderMicStatus(); if (ok) toast('Microphone is ready.'); }
+async function renderMicStatus() {
+  const el = $('micStatus'); if (!el) return;
+  const st = await micState(); MIC.state = st;
+  el.textContent = st === 'granted' ? 'allowed' : st === 'denied' ? 'blocked' : st === 'prompt' ? 'not asked yet' : 'unknown';
+  el.className = 'perm-st ' + (st === 'granted' ? 'granted' : st === 'denied' ? 'denied' : '');
+}
+/** Opens the mic for a few seconds and shows the level, so you can see that it really hears you. */
+async function micTest(ms) {
+  if (MIC.testing) return; ms = ms || 6000;
+  const out = $('voiceHeard'), meter = $('micMeter');
+  if (!(await ensureMic())) return;
+  MIC.testing = true; if (out) out.textContent = 'Speak now… say anything for a few seconds.';
+  let stream, ctx;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    ctx = new (window.AudioContext || window.webkitAudioContext)(); const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    const buf = new Uint8Array(an.fftSize); let max = 0; const t0 = performance.now();
+    await new Promise((res) => { const tick = () => { an.getByteTimeDomainData(buf); let s = 0; for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; s += v * v; } const rms = Math.sqrt(s / buf.length); max = Math.max(max, rms); if (meter) meter.style.width = Math.min(100, Math.round(rms * 400) + 2) + '%'; if (performance.now() - t0 < ms) requestAnimationFrame(tick); else res(); }; tick(); });
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput').length;
+    if (out) out.textContent = max > 0.02 ? 'Your microphone works. It heard you clearly (' + devs + ' input' + (devs === 1 ? '' : 's') + ' found).' : 'I could not hear anything. Check that the right microphone is chosen in your system sound settings and that it is not muted.';
+  } catch (e) { if (out) out.textContent = 'Could not open the microphone: ' + ((e && (e.message || e.name)) || 'unknown'); }
+  finally { try { stream && stream.getTracks().forEach(t => t.stop()); ctx && ctx.close(); } catch (e) {} MIC.testing = false; if (meter) meter.style.width = '2%'; }
+}
+
+/* ----- hearing "Hey Knight" more reliably ----- */
+var WAKE_RE = /(?:^|[\s,.!?])(?:hey|hay|hei|hi|hello|ok|okay|yo|ey|हे|हेय|हाय|हैलो|ओके)[\s,.!?]*(?:knight|knights|night|nights|nite|nate|nait|नाइट|नाईट|नाइट्स|नाईट्स)(?=$|[\s,.!?])[\s,.!?]*(.*)$/i;
+function extractWake(text) { const m = WAKE_RE.exec(' ' + String(text || '')); return m ? { woke: true, rest: (m[1] || '').trim() } : { woke: false }; }
+function recLang() {
+  const saved = DB.prefs().voiceLang; if (saved) return saved;
+  const n = navigator.language || 'en-US'; return /^hi/i.test(n) ? 'hi-IN' : /^en/i.test(n) ? n : 'en-IN';
+}
+function setVoiceLang(l) { const p = DB.prefs(); p.voiceLang = l; DB.savePrefs(p); if (VOICE.on && !IS_DEVICE_APP()) { stopWake(); setTimeout(startWake, 300); } toast('Listening language: ' + l); }
+function IS_DEVICE_APP() { return typeof DESKTOP !== 'undefined' && !!DESKTOP; }
+function setHeard(text, final) { const el = $('voiceHeard'); if (el) { el.textContent = 'Heard: ' + (text || '—'); el.classList.toggle('final', !!final); } }
+function onWakeHeard(w) { if (w.rest) { setAwake(false); handleSpoken(w.rest); } else { setAwake(true); say('Yes?'); } }
+
+async function startWake() {
+  if (IS_DEVICE_APP()) return startDesktopWake();
+  if (!VOICE.supported) { toast('This browser cannot listen for “Hey Knight”. Chrome and Edge can, and the desktop and Android apps work in any case. You can still type commands.', true); return; }
+  if (VOICE.on || VOICE.starting) return;
+  VOICE.starting = true;
+  try { if (!(await ensureMic())) { paintVoice(); return; } } finally { VOICE.starting = false; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = new SR();
+  rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3; rec.lang = recLang();
+  rec.onstart = () => { VOICE.listening = true; paintVoice(); };
+  rec.onresult = (e) => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i]; setHeard(r[0].transcript, r.isFinal);
+      if (!r.isFinal || VOICE.speaking) continue;
+      let handled = false;
+      for (let a = 0; a < r.length && !handled; a++) { const w = extractWake(r[a].transcript); if (w.woke) { handled = true; onWakeHeard(w); } }
+      if (!handled && VOICE.awake) { setAwake(false); handleSpoken(r[0].transcript.trim()); }
+    }
+  };
+  rec.onerror = (e) => {
+    const err = e && e.error;
+    if (err === 'no-speech' || err === 'aborted') return;
+    if (err === 'not-allowed' || err === 'service-not-allowed') { VOICE.on = false; MIC.state = 'denied'; openModalRaw('micHelpModal'); }
+    else if (err === 'audio-capture') { VOICE.on = false; toast('No microphone found. Plug one in or check your system sound settings.', true); }
+    else if (err === 'network') { VOICE.on = false; toast('The browser’s speech service could not be reached. It needs internet and does not work in every browser. Use Chrome or Edge, or the desktop or Android app (those work offline).', true); }
+    else toast('Listening problem: ' + err, true);
+    paintVoice();
+  };
+  rec.onend = () => { VOICE.listening = false; if (VOICE.on) setTimeout(() => { try { rec.start(); } catch (e) {} }, 250); else paintVoice(); };
+  try { rec.start(); VOICE.rec = rec; VOICE.on = true; toast('Listening for “Hey Knight”. Keep this window open and in front.'); } catch (e) { toast('Could not start the microphone.', true); }
+  paintVoice(); renderMicStatus();
+}
+function paintVoice() {
+  const o = $('voiceOrb'), s = $('voiceState'); if (!o) return;
+  o.className = 'voice-orb' + (VOICE.awake ? ' awake' : VOICE.on ? ' on' : '');
+  if (typeof DESK !== 'undefined' && DESK.loading) { if (s) s.textContent = 'Getting ready…'; return; }
+  if (s) s.textContent = VOICE.awake ? 'Listening… tell me what to do' : VOICE.on ? (VOICE.listening ? 'Microphone is open. Say “Hey Knight”' : 'Starting the microphone…') : (MIC.state === 'denied' ? 'Microphone is blocked. Tap to fix it' : VOICE.supported || IS_DEVICE_APP() ? 'Tap to start listening' : 'Voice not supported here. Type below.');
+}
+function renderMicBox() {
+  const langs = [['en-US', 'English (US)'], ['en-IN', 'English (India)'], ['en-GB', 'English (UK)'], ['hi-IN', 'हिन्दी (Hindi)']], cur = recLang();
+  return `<div class="mic-box"><div class="mic-row"><b>Microphone</b><span id="micStatus" class="perm-st">checking…</span>
+      <button class="nav-cta btn-golden" onclick="micAllow()">Allow microphone</button><button class="nav-cta" onclick="micTest()">Test it</button></div>
+    <div class="diag-bar"><i id="micMeter" style="width:2%"></i></div>
+    <p id="voiceHeard" class="voice-heard">Heard: —</p>
+    <label class="voice-opt">Language <select id="voiceLang" onchange="setVoiceLang(this.value)">${langs.map(([v, l]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <p class="gh-hint" style="padding:6px 0 0">Browsers can only listen while this page is open and in front. For listening all the time, use the Knight desktop or Android app.</p></div>`;
+}
+
+/* ===========================================================================
+   VIDEO + CODE TOGETHER (WebRTC). Video and the shared editor go straight between you and your friend.
+   Our servers (or Supabase) only pass the "hello, here is how to reach me" notes.
+=========================================================================== */
+var CALL = { pc: null, local: null, dc: null, peerSid: null, peerId: null, active: false, v: 0, queue: [], file: null, offer: null, timer: null, incoming: null };
+var RTC_CFG = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] };
+function peerName() { const u = userById(CALL.peerId); return u ? u.username : 'your friend'; }
+function rtcSend(t, extra) { return sendSignal(CALL.peerSid, 'rtc', Object.assign({ t, socialId: mySid(), username: me().username }, extra || {})); }
+
+function renderCallButton() {
+  const lab = $('commThreadLabel'); if (!lab || !chatPeerId) return;
+  let b = $('commCallBtn');
+  if (!b) { b = document.createElement('button'); b.id = 'commCallBtn'; b.className = 'nav-cta btn-golden'; b.style.cssText = 'margin-left:12px;padding:5px 14px;font-size:.72rem;'; b.textContent = 'Video + code'; b.onclick = () => startCall(chatPeerId); lab.appendChild(b); }
+}
+async function mediaForCall() {
+  try { return await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); toast('No camera available, joining with audio only.'); return s; } catch (e2) { throw new Error('Allow the camera and microphone to start a call.'); } }
+}
+function newPeer() {
+  const pc = new RTCPeerConnection(RTC_CFG); CALL.pc = pc;
+  pc.onicecandidate = (e) => { if (e.candidate) rtcSend('ice', { c: e.candidate }); };
+  pc.ontrack = (e) => { const v = $('callRemote'); if (v && v.srcObject !== e.streams[0]) { v.srcObject = e.streams[0]; v.play && v.play().catch(() => {}); } };
+  pc.onconnectionstatechange = () => { const s = pc.connectionState; const st = $('callStatus'); if (st) st.textContent = s === 'connected' ? 'Connected to ' + peerName() : s === 'connecting' ? 'Connecting…' : s === 'failed' ? 'Could not connect directly. Try again, or switch networks.' : s; if (s === 'failed' || s === 'closed') { if (CALL.active && s === 'failed') toast('The call could not connect. Some networks block direct calls.', true); } };
+  pc.ondatachannel = (e) => setupDC(e.channel);
+  CALL.local.getTracks().forEach(t => pc.addTrack(t, CALL.local));
+  return pc;
+}
+function showCallOverlay() {
+  const o = $('callOverlay'); o.style.display = 'flex'; $('callLocal').srcObject = CALL.local; $('callLocal').muted = true;
+  $('callTitle').textContent = 'Video + code with ' + peerName(); fillCallProjects(); CALL.active = true;
+}
+async function startCall(userId) {
+  if (!requireAuth()) return;
+  const u = userById(userId); if (!u || !u.socialId) { toast('Pick a friend first.', true); return; }
+  if (CALL.active) { toast('You are already in a call.', true); return; }
+  if (!socketReady()) { toast('Live connection is not ready. Check Settings, Multiplayer.', true); return; }
+  try { CALL.local = await mediaForCall(); } catch (e) { toast(e.message, true); return; }
+  CALL.peerId = userId; CALL.peerSid = u.socialId; CALL.v = 0;
+  const pc = newPeer(); setupDC(pc.createDataChannel('code'));
+  showCallOverlay(); $('callStatus').textContent = 'Calling ' + peerName() + '…';
+  const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+  rtcSend('offer', { sdp: pc.localDescription });
+  CALL.timer = setTimeout(() => { if (CALL.pc && CALL.pc.connectionState !== 'connected') { toast(peerName() + ' did not answer.', true); endCall(true); } }, 45000);
+}
+async function handleRtcSignal(msg) {
+  const d = msg.data || {}, from = importRemoteUser(d) || userById(msg.from); if (!from) return;
+  if (d.t === 'offer') {
+    if (CALL.active || CALL.incoming) { sendSignal(from.socialId, 'rtc', { t: 'busy', socialId: mySid(), username: me().username }); return; }
+    CALL.incoming = { from, sdp: d.sdp }; $('callIncomingName').textContent = from.username; openModalRaw('callIncomingModal');
+    appSystemNotify && knightAppNotify({ from: 'Knight', title: from.username + ' is calling', text: 'Open Knight to answer the video + code call.', os: true });
+    setTimeout(() => { if (CALL.incoming && CALL.incoming.from === from && !CALL.active) { closeModal('callIncomingModal'); CALL.incoming = null; } }, 40000);
+    return;
+  }
+  if (!CALL.peerSid || from.socialId !== CALL.peerSid) return;
+  if (d.t === 'answer' && CALL.pc) { clearTimeout(CALL.timer); await CALL.pc.setRemoteDescription(d.sdp); CALL.queue.splice(0).forEach(c => CALL.pc.addIceCandidate(c).catch(() => {})); }
+  else if (d.t === 'ice' && CALL.pc) { if (CALL.pc.remoteDescription) CALL.pc.addIceCandidate(d.c).catch(() => {}); else CALL.queue.push(d.c); }
+  else if (d.t === 'end' || d.t === 'decline' || d.t === 'busy') { toast(d.t === 'busy' ? peerName() + ' is on another call.' : d.t === 'decline' ? peerName() + ' declined.' : 'The call ended.'); endCall(false); }
+}
+async function acceptIncomingCall() {
+  const inc = CALL.incoming; if (!inc) return; closeModal('callIncomingModal'); CALL.incoming = null;
+  try { CALL.local = await mediaForCall(); } catch (e) { toast(e.message, true); sendSignal(inc.from.socialId, 'rtc', { t: 'decline', socialId: mySid(), username: me().username }); return; }
+  CALL.peerId = inc.from.id; CALL.peerSid = inc.from.socialId; CALL.v = 0;
+  const pc = newPeer(); showCallOverlay(); $('callStatus').textContent = 'Connecting…';
+  await pc.setRemoteDescription(inc.sdp); CALL.queue.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {}));
+  const ans = await pc.createAnswer(); await pc.setLocalDescription(ans); rtcSend('answer', { sdp: pc.localDescription });
+}
+function declineIncomingCall() { const inc = CALL.incoming; closeModal('callIncomingModal'); CALL.incoming = null; if (inc) sendSignal(inc.from.socialId, 'rtc', { t: 'decline', socialId: mySid(), username: me().username }); }
+function endCall(tell) {
+  clearTimeout(CALL.timer);
+  if (tell !== false && CALL.peerSid) rtcSend('end');
+  try { CALL.dc && CALL.dc.close(); CALL.pc && CALL.pc.close(); CALL.local && CALL.local.getTracks().forEach(t => t.stop()); } catch (e) {}
+  CALL.pc = CALL.dc = CALL.local = null; CALL.active = false; CALL.queue = []; CALL.peerSid = null;
+  const o = $('callOverlay'); if (o) o.style.display = 'none'; const r = $('callRemote'); if (r) r.srcObject = null;
+}
+function callToggle(kind) {
+  if (!CALL.local) return;
+  const tr = kind === 'mic' ? CALL.local.getAudioTracks() : CALL.local.getVideoTracks(); tr.forEach(t => { t.enabled = !t.enabled; });
+  const b = $(kind === 'mic' ? 'callMicBtn' : 'callCamBtn'); if (b && tr[0]) b.classList.toggle('off', !tr[0].enabled);
+}
+async function callShareScreen() {
+  try { const s = await navigator.mediaDevices.getDisplayMedia({ video: true }); const t = s.getVideoTracks()[0]; const snd = CALL.pc.getSenders().find(x => x.track && x.track.kind === 'video'); if (snd) await snd.replaceTrack(t); $('callLocal').srcObject = s; t.onended = () => { const cam = CALL.local.getVideoTracks()[0]; if (snd && cam) snd.replaceTrack(cam); $('callLocal').srcObject = CALL.local; }; }
+  catch (e) { toast('Screen sharing was cancelled or is not supported here.', true); }
+}
+
+/* ----- shared code editor over the data channel ----- */
+function setupDC(dc) {
+  CALL.dc = dc; dc.onopen = () => { const st = $('callStatus'); if (st) st.textContent = 'Connected to ' + peerName(); const t = $('callCode'); if (t && t.value) dcSend({ t: 'code', text: t.value, v: CALL.v, by: mySid() }); };
+  dc.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } onCodeMessage(m); };
+}
+function dcSend(o) { if (CALL.dc && CALL.dc.readyState === 'open') CALL.dc.send(JSON.stringify(o)); }
+function onCodeInput() { CALL.v++; dcSend({ t: 'code', text: $('callCode').value, v: CALL.v, by: mySid() }); }
+function onCodeMessage(m) {
+  const ta = $('callCode'); if (!ta) return;
+  if (m.t === 'code') {
+    if (m.v > CALL.v || (m.v === CALL.v && String(m.by) > String(mySid()))) {
+      CALL.v = m.v; const old = ta.value, nw = m.text; let p = 0; while (p < old.length && p < nw.length && old[p] === nw[p]) p++;
+      let sel = ta.selectionStart, end = ta.selectionEnd; if (sel > p) { sel = Math.min(nw.length, sel + nw.length - old.length); end = Math.min(nw.length, end + nw.length - old.length); }
+      ta.value = nw; ta.setSelectionRange(Math.max(0, sel), Math.max(0, end));
+      const ty = $('callTyping'); if (ty) { ty.textContent = peerName() + ' is editing…'; clearTimeout(CALL._ty); CALL._ty = setTimeout(() => { ty.textContent = ''; }, 1500); }
+    }
+  } else if (m.t === 'lang') { $('callLang').value = m.lang; }
+  else if (m.t === 'out') { $('callOut').textContent = m.text; }
+  else if (m.t === 'file') { $('callFileName').textContent = m.name || ''; }
+}
+function callLangChange() { dcSend({ t: 'lang', lang: $('callLang').value }); }
+async function callRun() {
+  const lang = $('callLang').value, code = $('callCode').value, out = $('callOut'); out.textContent = 'Running…';
+  try {
+    let r;
+    if (lang === 'javascript') r = await runJsLocally(code, '');
+    else { if (typeof termUnlocked === 'function' && !termUnlocked()) throw new Error('Unlock the terminal with its PIN to run ' + lang + ' (JavaScript runs without it).'); r = await runRemote(lang, code, ''); }
+    out.textContent = [r.compile, r.stdout, r.stderr].filter(Boolean).join('\n').trim() || '(no output)';
+  } catch (e) { out.textContent = e.message || 'Could not run that.'; }
+  dcSend({ t: 'out', text: out.textContent });
+}
+function fillCallProjects() {
+  const sel = $('callProject'); if (!sel) return;
+  const mine = Object.values(DB.data().projects).filter(p => p.ownerId === myId() || (p.members || []).some(m => m.userId === myId()));
+  sel.innerHTML = '<option value="">Open a project file…</option>' + mine.flatMap(p => Object.keys(p.files || {}).filter(n => lintKindForFile(n) || /\.(txt|md|html|css|js)$/i.test(n)).map(n => `<option value="${esc(p.id)}|${esc(n)}">${esc(p.name)} / ${esc(n)}</option>`)).join('');
+}
+function callPickFile(v) {
+  if (!v) return; const [pid, name] = v.split('|'), p = DB.data().projects[pid]; if (!p) return;
+  CALL.file = { pid, name }; $('callCode').value = p.files[name] || ''; $('callFileName').textContent = p.name + ' / ' + name;
+  const ext = extOf(name), map = { js: 'javascript', py: 'python', ts: 'typescript', java: 'java', c: 'c', cpp: 'cpp', go: 'go', rs: 'rust', php: 'php', rb: 'ruby' }; if (map[ext]) $('callLang').value = map[ext];
+  onCodeInput(); dcSend({ t: 'file', name: $('callFileName').textContent }); callLangChange();
+}
+function callSaveFile() {
+  if (!CALL.file) { toast('Open a project file first.', true); return; }
+  const d = DB.data(), p = d.projects[CALL.file.pid]; if (!p || !repoCanEdit(p)) { toast('Only owners and editors can save to this project.', true); return; }
+  p.files[CALL.file.name] = $('callCode').value; p.updatedAt = Date.now(); DB.saveData(d); toast('Saved to ' + p.name + ' / ' + CALL.file.name + '.');
+}
+/* ===== Circuit solver (DC, modified nodal analysis) ===== */
+var HW_PARTS = {
+  battery:  { name: 'Battery', def: { V: 9 } },
+  resistor: { name: 'Resistor', def: { R: 330 } },
+  led:      { name: 'LED', def: { color: 'red' } },
+  diode:    { name: 'Diode', def: {} },
+  switch:   { name: 'Switch', def: { closed: true } },
+  bulb:     { name: 'Bulb', def: { R: 60, W: 0.6 } },
+  buzzer:   { name: 'Buzzer', def: { R: 100 } },
+};
+var HW_LED = { red: 1.9, yellow: 2.0, green: 2.1, blue: 3.0, white: 3.1 };
+function hwDiodeModel(p) { const Vf = p.type === 'led' ? (HW_LED[p.color] || 2.0) : 0.7, Is = p.type === 'led' ? 1e-18 : 1e-12; const nVt = Vf / Math.log(0.01 / Is); return { Is, nVt, vmax: nVt * Math.log(1e3 / Is) }; }
+function hwSolveLinear(A, b) {
+  const n = b.length; for (let i = 0; i < n; i++) A[i].push(b[i]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (Math.abs(A[p][c]) < 1e-14) return null;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let r = c + 1; r < n; r++) { const f = A[r][c] / A[c][c]; if (f) for (let k = c; k <= n; k++) A[r][k] -= f * A[c][k]; }
+  }
+  const x = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) { let s = A[i][n]; for (let k = i + 1; k < n; k++) s -= A[i][k] * x[k]; x[i] = s / A[i][i]; }
+  return x;
+}
+/** circuit: { parts:[{id,type,...params}], wires:[[ 'p1:a', 'p2:b' ], ...] } -> { ok, nodeV, parts:{id:{va,vb,i,p}}, faults:[], netOf } */
+function hwSimulate(circuit) {
+  const parts = circuit.parts, wires = circuit.wires, faults = [];
+  const parent = {}; const find = (k) => (parent[k] === undefined ? (parent[k] = k) : parent[k] === k ? k : (parent[k] = find(parent[k])));
+  const uni = (a, b) => { parent[find(a)] = find(b); };
+  parts.forEach(p => { find(p.id + ':a'); find(p.id + ':b'); });
+  wires.forEach(([a, b]) => uni(a, b));
+  const connected = {}; wires.forEach(([a, b]) => { connected[a] = connected[b] = true; });
+  parts.forEach(p => ['a', 'b'].forEach(s => { if (!connected[p.id + ':' + s]) faults.push({ sev: 'warn', part: p.id, title: (p.label || HW_PARTS[p.type].name) + ' has an unconnected leg', fix: 'Click the loose pin, then click the pin it should connect to.' }); }));
+  const batt = parts.filter(p => p.type === 'battery');
+  if (!batt.length) { faults.unshift({ sev: 'info', title: 'There is no battery yet', fix: 'Add a battery to power the circuit.' }); return { ok: false, parts: {}, faults, nodeV: {} }; }
+  const gnd = find(batt[0].id + ':a');
+  const nets = []; const netIdx = {};
+  const idx = (pin) => { const r = find(pin); if (r === gnd) return -1; if (netIdx[r] === undefined) { netIdx[r] = nets.length; nets.push(r); } return netIdx[r]; };
+  parts.forEach(p => { idx(p.id + ':a'); idx(p.id + ':b'); });
+  const n = nets.length, m = batt.length, N = n + m;
+  const diodes = parts.filter(p => p.type === 'led' || p.type === 'diode'), vd = {}; diodes.forEach(d => { vd[d.id] = 0.5; });
+  const resOf = (p) => p.type === 'resistor' ? Math.max(1e-3, +p.R || 1) : p.type === 'bulb' || p.type === 'buzzer' ? Math.max(1e-3, +p.R || 1) : p.type === 'switch' ? (p.closed ? 1e-3 : 1e9) : null;
+  let x = null, singular = false;
+  for (let it = 0; it < 120; it++) {
+    const A = Array.from({ length: N }, () => new Array(N).fill(0)), z = new Array(N).fill(0);
+    for (let i = 0; i < n; i++) A[i][i] += 1e-12;
+    const stampG = (a, b, g) => { if (a >= 0) A[a][a] += g; if (b >= 0) A[b][b] += g; if (a >= 0 && b >= 0) { A[a][b] -= g; A[b][a] -= g; } };
+    const stampI = (a, b, I) => { if (a >= 0) z[a] -= I; if (b >= 0) z[b] += I; };    // current I flows a -> b through the part
+    parts.forEach(p => {
+      const a = idx(p.id + ':a'), b = idx(p.id + ':b'), R = resOf(p);
+      if (R !== null) stampG(a, b, 1 / R);
+      else if (p.type === 'led' || p.type === 'diode') { const M = hwDiodeModel(p), v = vd[p.id], e = Math.exp(Math.min(v, M.vmax) / M.nVt), g = M.Is / M.nVt * e + 1e-12, I = M.Is * (e - 1); stampG(a, b, g); stampI(a, b, I - g * v); }
+    });
+    batt.forEach((p, k) => { const a = idx(p.id + ':a'), b = idx(p.id + ':b'), row = n + k; if (b >= 0) { A[b][row] += 1; A[row][b] += 1; } if (a >= 0) { A[a][row] -= 1; A[row][a] -= 1; } z[row] = +p.V || 0; });
+    x = hwSolveLinear(A, z);
+    if (!x) { singular = true; break; }
+    let worst = 0;
+    diodes.forEach(d => { const a = idx(d.id + ':a'), b = idx(d.id + ':b'), va = a >= 0 ? x[a] : 0, vb = b >= 0 ? x[b] : 0; let nv = va - vb; const dv = nv - vd[d.id]; if (Math.abs(dv) > 0.15) nv = vd[d.id] + Math.sign(dv) * 0.15; worst = Math.max(worst, Math.abs(nv - vd[d.id])); vd[d.id] = nv; });
+    if (worst < 1e-7) break;
+  }
+  if (singular || !x || x.some(v => !isFinite(v))) {
+    faults.unshift({ sev: 'fault', title: 'Short circuit: the battery is connected with no resistance', fix: 'Something joins the battery + and − directly. Put a resistor, bulb or LED (with a resistor) in the path.' });
+    return { ok: false, parts: {}, faults, nodeV: {}, short: true };
+  }
+  const V = (pin) => { const i = idx(pin); return i < 0 ? 0 : x[i]; };
+  const out = {};
+  parts.forEach(p => {
+    const va = V(p.id + ':a'), vb = V(p.id + ':b'); let I = 0; const R = resOf(p);
+    if (R !== null) I = (va - vb) / R;
+    else if (p.type === 'led' || p.type === 'diode') { const M = hwDiodeModel(p); I = M.Is * (Math.exp(Math.min(va - vb, M.vmax) / M.nVt) - 1); }
+    else if (p.type === 'battery') { const k = batt.indexOf(p); I = -x[n + k]; }      // current out of the + terminal
+    out[p.id] = { va, vb, i: I, p: Math.abs((vb - va) * I) };
+  });
+  const L = (p) => (p.label || HW_PARTS[p.type].name);
+  parts.forEach(p => {
+    const r = out[p.id];
+    if (p.type === 'battery' && r.i > 5) { faults.unshift({ sev: 'fault', part: p.id, title: 'Short circuit: ' + L(p) + ' is delivering ' + (r.i > 100 ? 'over 100' : r.i.toFixed(1)) + ' A', fix: 'That is a short circuit or far too much load. A real battery would overheat. Add resistance.' }); }
+    else if (p.type === 'battery' && r.i > 1) faults.push({ sev: 'warn', part: p.id, title: L(p) + ' supplies ' + (r.i * 1000).toFixed(0) + ' mA', fix: 'Small batteries cannot supply this for long. Increase the resistance.' });
+    if (p.type === 'led') {
+      const mA = r.i * 1000, Vf = HW_LED[p.color] || 2, Vs = (+batt[0].V || 0), rmin = Math.max(0, Math.ceil((Vs - Vf) / 0.015));
+      if (mA > 30) faults.unshift({ sev: 'fault', part: p.id, title: L(p) + ' would burn out: ' + (mA > 1000 ? 'over 1000' : mA.toFixed(0)) + ' mA flows through it', fix: 'LEDs need a series resistor. For ' + Vs + ' V use about ' + rmin + ' Ω or more (330 Ω is common).' });
+      else if (mA > 22) faults.push({ sev: 'warn', part: p.id, title: L(p) + ' is above its 20 mA limit (' + mA.toFixed(0) + ' mA)', fix: 'Raise the resistor value a little to make it last.' });
+      else if (mA < 0.05 && (r.va - r.vb) < -0.5) faults.push({ sev: 'warn', part: p.id, title: L(p) + ' is connected backwards', fix: 'The longer leg (anode, the triangle side) must face the + of the battery.' });
+    }
+    if ((p.type === 'resistor' || p.type === 'bulb') && p.type === 'resistor' && r.p > 0.25) faults.push({ sev: 'fault', part: p.id, title: L(p) + ' dissipates ' + r.p.toFixed(2) + ' W (a normal resistor handles 0.25 W)', fix: 'It will get very hot. Use a bigger resistance or a higher-watt resistor.' });
+    if (p.type === 'bulb' && r.p > (+p.W || 0.6) * 1.5) faults.push({ sev: 'warn', part: p.id, title: L(p) + ' is overdriven (' + r.p.toFixed(2) + ' W, rated ' + (p.W || 0.6) + ' W)', fix: 'Lower the battery voltage or add a resistor in series.' });
+  });
+  const total = Math.abs(out[batt[0].id].i);
+  if (total < 1e-6 && !faults.some(f => f.sev === 'fault')) faults.push({ sev: 'info', title: 'No current is flowing', fix: 'The loop is not complete. Check for a loose pin, an open switch, or a part facing the wrong way.' });
+  const nodeV = {}; nets.forEach((root, i) => { nodeV[root] = x[i]; });
+  return { ok: true, parts: out, faults, nodeV, netOf: (pin) => find(pin), gnd };
+}
+if (typeof module !== 'undefined') module.exports = { hwSimulate, HW_PARTS };
+
+/* ===========================================================================
+   HARDWARE ANALYSIS: circuit sandbox, connect a real device (Web Serial / USB / Bluetooth), fault finder
+=========================================================================== */
+var HW = { tab: 'sandbox', circuit: { parts: [], wires: [] }, sel: null, selWire: null, wiring: null, drag: null, sim: null, seq: {}, serial: { port: null, reader: null, writer: null, lines: [], series: {}, buf: '', last: 0, on: false, info: '' }, usb: null, bt: null, findings: [] };
+function hwSave() { try { localStorage.setItem('knight_circuit', JSON.stringify(HW.circuit)); } catch (e) {} }
+function hwLoad() { try { const c = JSON.parse(localStorage.getItem('knight_circuit') || 'null'); if (c && Array.isArray(c.parts)) { HW.circuit = c; HW.parts_seq = {}; } } catch (e) {} }
+function hwPrefix(t) { return { battery: 'B', resistor: 'R', led: 'L', diode: 'D', switch: 'S', bulb: 'H', buzzer: 'Z' }[t]; }
+function hwNextId(t) { const p = hwPrefix(t); let n = 1; while (HW.circuit.parts.some(x => x.id === p + n)) n++; return p + n; }
+function hwPinPos(p, s) { const o = s === 'a' ? -40 : 40; return (p.rot || 0) === 0 ? { x: p.x + o, y: p.y } : { x: p.x, y: p.y + o }; }
+function hwAddPart(type, at) {
+  const id = hwNextId(type); let x = 120, y = 100;
+  if (at) { x = at.x; y = at.y; } else outer: for (let yy = 100; yy <= 460; yy += 80) for (let xx = 120; xx <= 780; xx += 120) { if (!HW.circuit.parts.some(q => Math.abs(q.x - xx) < 80 && Math.abs(q.y - yy) < 50)) { x = xx; y = yy; break outer; } }
+  const part = Object.assign({ id, type, x, y, rot: 0, label: id }, JSON.parse(JSON.stringify(HW_PARTS[type].def))); HW.circuit.parts.push(part); HW.sel = id; hwRun(); return part;
+}
+function hwRun() { HW.sim = hwSimulate(HW.circuit); hwSave(); if (HW.tab === 'sandbox') { hwDrawSvg(); hwDrawSide(); } }
+function hwFmtI(i) { const a = Math.abs(i); return a >= 1 ? i.toFixed(2) + ' A' : a >= 0.0005 ? (i * 1000).toFixed(a >= 0.1 ? 0 : 1) + ' mA' : a > 1e-9 ? (i * 1e6).toFixed(0) + ' µA' : '0 mA'; }
+function hwSym(p) {
+  const s = (p.type); const sim = HW.sim && HW.sim.parts && HW.sim.parts[p.id], I = sim ? sim.i : 0, mA = Math.abs(I) * 1000;
+  if (s === 'resistor') return `<path d="M-40 0 L-25 0 L-20 -9 L-10 9 L0 -9 L10 9 L20 -9 L25 0 L40 0" class="hw-line"/>`;
+  if (s === 'battery') return `<path d="M-40 0 L-4 0 M-4 -9 L-4 9 M6 -17 L6 17 M6 0 L40 0" class="hw-line"/><text x="14" y="-20" class="hw-t">+</text><text x="-24" y="-12" class="hw-t">−</text>`;
+  if (s === 'led' || s === 'diode') {
+    const col = { red: '#ff4d4d', yellow: '#ffd23f', green: '#3dd68c', blue: '#4da3ff', white: '#ffffff' }[p.color] || '#ff4d4d', burnt = mA > 30, glow = s === 'led' && !burnt ? Math.min(1, mA / 15) : 0;
+    return `${glow ? `<circle r="34" fill="${col}" opacity="${(glow * 0.45).toFixed(2)}" filter="url(#hwBlur)"/>` : ''}<path d="M-40 0 L-12 0 M12 0 L40 0 M12 -13 L12 13" class="hw-line"/><path d="M-12 -13 L-12 13 L12 0 Z" class="hw-line" fill="${s === 'led' ? col : 'none'}" fill-opacity="${s === 'led' ? (0.25 + glow * 0.7).toFixed(2) : 0}"/>${s === 'led' ? '<path d="M-2 -16 L6 -26 M6 -14 L14 -24" class="hw-line" stroke-width="1.5"/>' : ''}${burnt ? '<path d="M-14 -14 L14 14 M14 -14 L-14 14" stroke="#ff3b3b" stroke-width="3"/>' : ''}`;
+  }
+  if (s === 'switch') return `<path d="M-40 0 L-14 0 M14 0 L40 0" class="hw-line"/><path d="${p.closed ? 'M-14 0 L14 0' : 'M-14 0 L11 -17'}" class="hw-line"/><circle cx="-14" cy="0" r="2.5" fill="#cbd5e1"/><circle cx="14" cy="0" r="2.5" fill="#cbd5e1"/>`;
+  if (s === 'bulb') { const g = Math.min(1, (sim ? sim.p : 0) / (p.W || 0.6)); return `${g > 0.05 ? `<circle r="34" fill="#ffd23f" opacity="${(g * 0.55).toFixed(2)}" filter="url(#hwBlur)"/>` : ''}<path d="M-40 0 L-17 0 M17 0 L40 0" class="hw-line"/><circle r="17" class="hw-line" fill="#ffd23f" fill-opacity="${(0.08 + g * 0.7).toFixed(2)}"/><path d="M-11 -11 L11 11 M11 -11 L-11 11" class="hw-line" stroke-width="1.5"/>`; }
+  if (s === 'buzzer') return `<path d="M-40 0 L-16 0 M16 0 L40 0" class="hw-line"/><rect x="-16" y="-14" width="32" height="28" rx="6" class="hw-line"/><path d="M-5 -6 Q4 0 -5 6 M2 -9 Q13 0 2 9" class="hw-line" stroke-width="1.5"/>`;
+  return '';
+}
+function hwValueText(p) { return p.type === 'battery' ? p.V + ' V' : p.type === 'resistor' || p.type === 'bulb' || p.type === 'buzzer' ? (p.R >= 1000 ? (p.R / 1000) + ' kΩ' : p.R + ' Ω') : p.type === 'led' ? p.color : p.type === 'switch' ? (p.closed ? 'closed' : 'open') : ''; }
+function hwDrawSvg() {
+  const svg = $('hwSvg'); if (!svg) return;
+  const parts = HW.circuit.parts, pos = (k) => { const [id, s] = k.split(':'), p = parts.find(q => q.id === id); return p ? hwPinPos(p, s) : { x: 0, y: 0 }; };
+  const active = (k) => { const id = k.split(':')[0], r = HW.sim && HW.sim.parts && HW.sim.parts[id]; return r && Math.abs(r.i) > 1e-4; };
+  let h = '<defs><filter id="hwBlur"><feGaussianBlur stdDeviation="9"/></filter></defs>';
+  for (let x = 20; x < 900; x += 20) for (let y = 20; y < 520; y += 20) if ((x + y) % 40 === 0) h += `<circle cx="${x}" cy="${y}" r="1" class="hw-dot"/>`;
+  HW.circuit.wires.forEach(([a, b], i) => { const A = pos(a), B = pos(b), on = active(a) || active(b); const mx = Math.round((A.x + B.x) / 2 / 10) * 10, d = `M${A.x} ${A.y} L${mx} ${A.y} L${mx} ${B.y} L${B.x} ${B.y}`; h += `<g data-wire="${i}"><path d="${d}" fill="none" class="hw-wire ${on ? 'on' : ''} ${HW.selWire === i ? 'sel' : ''}"/><path d="${d}" fill="none" stroke="transparent" stroke-width="14"/></g>`; });
+  parts.forEach(p => {
+    const sim = HW.sim && HW.sim.parts && HW.sim.parts[p.id], fault = HW.sim && HW.sim.faults.some(f => f.part === p.id && f.sev === 'fault');
+    const A = hwPinPos(p, 'a'), B = hwPinPos(p, 'b');
+    h += `<g data-part="${p.id}" class="hw-part ${HW.sel === p.id ? 'sel' : ''} ${fault ? 'bad' : ''}"><g transform="translate(${p.x} ${p.y}) rotate(${p.rot || 0})">${hwSym(p)}</g>
+      <rect x="${p.x - 44}" y="${p.y - 30}" width="88" height="60" fill="transparent"/>
+      <text x="${p.x}" y="${p.y + ((p.rot || 0) ? 0 : 38)}" dx="${(p.rot || 0) ? 24 : 0}" text-anchor="${(p.rot || 0) ? 'start' : 'middle'}" class="hw-lbl">${esc(p.label || p.id)} · ${esc(hwValueText(p))}</text>
+      ${sim && p.type !== 'switch' ? `<text x="${p.x}" y="${p.y + ((p.rot || 0) ? 14 : 52)}" dx="${(p.rot || 0) ? 24 : 0}" text-anchor="${(p.rot || 0) ? 'start' : 'middle'}" class="hw-cur">${hwFmtI(sim.i)}</text>` : ''}</g>`;
+    [['a', A], ['b', B]].forEach(([s, P]) => { const k = p.id + ':' + s; h += `<g data-pin="${k}"><circle cx="${P.x}" cy="${P.y}" r="${HW.wiring === k ? 9 : 5.5}" class="hw-pin ${HW.wiring === k ? 'on' : ''}"/><circle cx="${P.x}" cy="${P.y}" r="13" fill="transparent"/></g>`; });
+  });
+  svg.innerHTML = h;
+}
+function hwDrawSide() {
+  const ins = $('hwInspector'), rd = $('hwReadout'), fl = $('hwFaultsBox'); if (!ins) return;
+  const p = HW.circuit.parts.find(q => q.id === HW.sel);
+  if (p) {
+    const f = [];
+    if (p.type === 'battery') f.push(`<label>Voltage (V)<input type="number" min="1" max="48" step="0.5" value="${p.V}" onchange="hwSet('V',+this.value)"></label>`);
+    if (['resistor', 'bulb', 'buzzer'].includes(p.type)) f.push(`<label>Resistance (Ω)<input type="number" min="1" max="10000000" value="${p.R}" onchange="hwSet('R',+this.value)"></label>`);
+    if (p.type === 'led') f.push(`<label>Colour<select onchange="hwSet('color',this.value)">${Object.keys(HW_LED).map(c => `<option ${c === p.color ? 'selected' : ''}>${c}</option>`).join('')}</select></label>`);
+    if (p.type === 'switch') f.push(`<button class="nav-cta btn-golden" onclick="hwSet('closed',!HW.circuit.parts.find(q=>q.id==='${p.id}').closed)">${p.closed ? 'Open the switch' : 'Close the switch'}</button>`);
+    ins.innerHTML = `<h4>${esc(HW_PARTS[p.type].name)} ${esc(p.label)}</h4><div class="hw-fields">${f.join('')}</div><div class="hw-row"><button class="nav-cta" onclick="hwRotate()">Rotate (R)</button><button class="nav-cta" onclick="hwDelete()">Delete (Del)</button></div>`;
+  } else if (HW.selWire != null) ins.innerHTML = `<h4>Wire</h4><div class="hw-row"><button class="nav-cta" onclick="hwDelete()">Delete wire</button></div>`;
+  else ins.innerHTML = '<h4>How to build</h4><p class="hw-hint">1. Add parts from the left.<br>2. Drag them where you like.<br>3. Click one pin, then another, to join them with a wire.<br>4. Watch the numbers and warnings update live. Click a part to change its value.</p>';
+  const s = HW.sim;
+  rd.innerHTML = s && s.ok ? `<table class="hw-table"><tr><th>Part</th><th>Voltage across</th><th>Current</th><th>Power</th></tr>${HW.circuit.parts.map(q => { const r = s.parts[q.id]; return `<tr onclick="HW.sel='${q.id}';hwRun()"><td>${esc(q.label)}</td><td>${Math.abs(r.vb - r.va).toFixed(2)} V</td><td>${hwFmtI(r.i)}</td><td>${r.p >= 1 ? r.p.toFixed(2) + ' W' : (r.p * 1000).toFixed(0) + ' mW'}</td></tr>`; }).join('')}</table>` : '<p class="hw-hint">Add a battery and connect parts in a loop to see voltages and currents.</p>';
+  const faults = s ? s.faults : [];
+  fl.innerHTML = faults.length ? faults.map(f => `<div class="hw-fault ${f.sev}" ${f.part ? `onclick="HW.sel='${f.part}';hwRun()"` : ''}><b>${f.sev === 'fault' ? 'Fault' : f.sev === 'warn' ? 'Warning' : 'Note'}</b><div>${esc(f.title)}<small>${esc(f.fix || '')}</small></div></div>`).join('') : (HW.circuit.parts.length ? '<div class="hw-fault ok"><b>OK</b><div>No faults found in this circuit.</div></div>' : '');
+}
+function hwSet(k, v) { const p = HW.circuit.parts.find(q => q.id === HW.sel); if (!p) return; p[k] = v; hwRun(); }
+function hwRotate() { const p = HW.circuit.parts.find(q => q.id === HW.sel); if (p) { p.rot = (p.rot || 0) ? 0 : 90; hwRun(); } }
+function hwDelete() {
+  if (HW.sel) { HW.circuit.wires = HW.circuit.wires.filter(([a, b]) => !a.startsWith(HW.sel + ':') && !b.startsWith(HW.sel + ':')); HW.circuit.parts = HW.circuit.parts.filter(q => q.id !== HW.sel); HW.sel = null; }
+  else if (HW.selWire != null) { HW.circuit.wires.splice(HW.selWire, 1); HW.selWire = null; }
+  hwRun();
+}
+function hwClear() { if (HW.circuit.parts.length && !confirm('Clear the whole circuit?')) return; HW.circuit = { parts: [], wires: [] }; HW.sel = HW.selWire = HW.wiring = null; hwRun(); }
+var HW_PRESETS = {
+  led: { name: 'LED with resistor', parts: [['battery', 120, 120, { V: 9 }], ['resistor', 300, 120, { R: 470 }], ['led', 500, 120, { color: 'red' }]], wires: [['B1:b', 'R1:a'], ['R1:b', 'L1:a'], ['L1:b', 'B1:a']] },
+  burn: { name: 'LED with no resistor (burns out)', parts: [['battery', 160, 140, { V: 9 }], ['led', 420, 140, { color: 'red' }]], wires: [['B1:b', 'L1:a'], ['L1:b', 'B1:a']] },
+  short: { name: 'Short circuit', parts: [['battery', 200, 140, { V: 9 }], ['switch', 420, 140, { closed: true }]], wires: [['B1:b', 'S1:a'], ['S1:b', 'B1:a']] },
+  divider: { name: 'Voltage divider', parts: [['battery', 120, 220, { V: 10 }], ['resistor', 340, 120, { R: 10000 }], ['resistor', 560, 220, { R: 10000, rot: 90 }]], wires: [['B1:b', 'R1:a'], ['R1:b', 'R2:a'], ['R2:b', 'B1:a']] },
+  series: { name: 'Two LEDs in series', parts: [['battery', 120, 120, { V: 9 }], ['resistor', 280, 120, { R: 330 }], ['led', 440, 120, { color: 'red' }], ['led', 600, 120, { color: 'green' }]], wires: [['B1:b', 'R1:a'], ['R1:b', 'L1:a'], ['L1:b', 'L2:a'], ['L2:b', 'B1:a']] },
+  bulb: { name: 'Switch and bulb', parts: [['battery', 120, 120, { V: 6 }], ['switch', 300, 120, { closed: false }], ['bulb', 500, 120, { R: 60 }]], wires: [['B1:b', 'S1:a'], ['S1:b', 'H1:a'], ['H1:b', 'B1:a']] },
+};
+function hwPreset(key) {
+  const P = HW_PRESETS[key]; if (!P) return; HW.circuit = { parts: [], wires: [] }; HW.sel = HW.selWire = HW.wiring = null;
+  P.parts.forEach(([t, x, y, o]) => { const id = hwNextId(t); HW.circuit.parts.push(Object.assign({ id, type: t, x, y, rot: 0, label: id }, JSON.parse(JSON.stringify(HW_PARTS[t].def)), o)); });
+  HW.circuit.wires = P.wires.map(w => w.slice()); HW.sel = null; hwRun(); toast('Loaded: ' + P.name);
+}
+function hwSvgPoint(e) { const svg = $('hwSvg'), pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(svg.getScreenCTM().inverse()); }
+function hwBindSvg() {
+  const svg = $('hwSvg'); if (!svg || svg.dataset.bound) return; svg.dataset.bound = '1';
+  svg.addEventListener('pointerdown', (e) => {
+    const pin = e.target.closest('[data-pin]'), part = e.target.closest('[data-part]'), wire = e.target.closest('[data-wire]');
+    if (pin) { const k = pin.dataset.pin; if (!HW.wiring) HW.wiring = k; else if (HW.wiring !== k) { const dup = HW.circuit.wires.some(([a, b]) => (a === HW.wiring && b === k) || (a === k && b === HW.wiring)); if (!dup) HW.circuit.wires.push([HW.wiring, k]); HW.wiring = null; } else HW.wiring = null; HW.sel = null; HW.selWire = null; hwRun(); return; }
+    if (part) { const p = HW.circuit.parts.find(q => q.id === part.dataset.part), pt = hwSvgPoint(e); HW.drag = { id: p.id, dx: pt.x - p.x, dy: pt.y - p.y, moved: false }; HW.sel = p.id; HW.selWire = null; HW.wiring = null; svg.setPointerCapture(e.pointerId); hwRun(); return; }
+    if (wire) { HW.selWire = +wire.dataset.wire; HW.sel = null; hwRun(); return; }
+    HW.sel = null; HW.selWire = null; HW.wiring = null; hwRun();
+  });
+  svg.addEventListener('pointermove', (e) => { if (!HW.drag) return; const p = HW.circuit.parts.find(q => q.id === HW.drag.id), pt = hwSvgPoint(e); p.x = Math.max(50, Math.min(850, Math.round((pt.x - HW.drag.dx) / 10) * 10)); p.y = Math.max(50, Math.min(470, Math.round((pt.y - HW.drag.dy) / 10) * 10)); HW.drag.moved = true; hwDrawSvg(); });
+  svg.addEventListener('pointerup', () => { if (HW.drag) { HW.drag = null; hwRun(); } });
+}
+document.addEventListener('keydown', (e) => {
+  const page = $('hardwarePage'); if (!page || !page.classList.contains('active') || HW.tab !== 'sandbox' || /INPUT|TEXTAREA|SELECT/.test((e.target || {}).tagName)) return;
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); hwDelete(); } else if (e.key === 'r' || e.key === 'R') hwRotate(); else if (e.key === 'Escape') { HW.wiring = null; HW.sel = null; HW.selWire = null; hwRun(); }
+});
+async function hwAskAI() {
+  const out = $('hwAiOut'); out.innerHTML = '<em>Knight AI is reading your circuit…</em>';
+  const s = HW.sim || hwSimulate(HW.circuit);
+  const net = HW.circuit.parts.map(p => `${p.label}: ${HW_PARTS[p.type].name} ${hwValueText(p)}`).join('\n') + '\nWires: ' + HW.circuit.wires.map(w => w.join('-')).join(', ');
+  const res = s.ok ? HW.circuit.parts.map(p => `${p.label}: ${((s.parts[p.id].vb - s.parts[p.id].va)).toFixed(2)} V, ${hwFmtI(s.parts[p.id].i)}`).join('\n') : 'No solution (short circuit or no battery).';
+  try {
+    const r = await callAI([{ role: 'system', content: 'You are a patient electronics teacher. Look at the circuit, the simulator results and the warnings. Explain in simple words what it does, what is wrong, and how to fix it. Give component values. Keep it under 160 words.' }, { role: 'user', content: 'Parts:\n' + net + '\n\nSimulation:\n' + res + '\n\nWarnings:\n' + s.faults.map(f => f.title).join('\n') }]);
+    out.innerHTML = miniMarkdown(r.content);
+  } catch (e) { out.textContent = 'Knight AI could not answer: ' + ((e && e.message) || 'not connected. Press Connect Knight AI in Settings.'); }
+}
+
+/* ----- connect a real device ----- */
+var USB_VENDORS = { 0x2341: 'Arduino', 0x2A03: 'Arduino', 0x1A86: 'WCH CH340/CH341 (clone Arduino/ESP)', 0x10C4: 'Silicon Labs CP210x (ESP32/ESP8266)', 0x0403: 'FTDI', 0x303A: 'Espressif (ESP32-S/C)', 0x2E8A: 'Raspberry Pi (Pico)', 0x239A: 'Adafruit', 0x1B4F: 'SparkFun', 0x0483: 'STMicroelectronics', 0x16C0: 'Teensy / Van Ooijen', 0x067B: 'Prolific PL2303' };
+function hwPortMsg(e) {
+  const n = (e && e.name) || '', m = (e && e.message) || String(e);
+  if (n === 'NotFoundError' || /No port selected/i.test(m)) return 'No port was chosen.';
+  if (n === 'InvalidStateError') return 'That port is already open here. Disconnect first.';
+  if (n === 'NetworkError' || /open serial port/i.test(m)) return 'The port could not be opened. It is probably busy: close the Arduino IDE serial monitor and other tabs using it. On Windows install the CH340 or CP210x driver, on Linux add yourself to the dialout group.';
+  if (n === 'SecurityError') return 'The browser blocked access. Serial ports only work on https pages (or localhost) in Chrome or Edge.';
+  return m;
+}
+async function hwSerialConnect() {
+  if (!('serial' in navigator)) { toast('This browser cannot open serial ports. Use Chrome or Edge on a computer or an Android phone.', true); return; }
+  const S = HW.serial; if (S.on) return;
+  try {
+    const port = await navigator.serial.requestPort(), baud = +$('hwBaud').value || 115200;
+    await port.open({ baudRate: baud }); S.port = port; S.on = true; S.last = Date.now(); S.lines = []; S.series = {}; S.buf = '';
+    const info = port.getInfo ? port.getInfo() : {}; S.info = info.usbVendorId ? (USB_VENDORS[info.usbVendorId] || 'USB device') + ' (vendor 0x' + info.usbVendorId.toString(16) + ', product 0x' + (info.usbProductId || 0).toString(16) + ')' : 'Serial device';
+    const enc = new TextEncoderStream(); enc.readable.pipeTo(port.writable); S.writer = enc.writable.getWriter();
+    hwDrawConnect(); toast('Connected: ' + S.info);
+    const dec = new TextDecoderStream(); port.readable.pipeTo(dec.writable).catch(() => {}); S.reader = dec.readable.getReader();
+    (async () => { try { for (;;) { const { value, done } = await S.reader.read(); if (done) break; if (value) hwOnText(value); } } catch (e) { if (S.on) toast('Connection lost: ' + hwPortMsg(e), true); } hwSerialClose(true); })();
+  } catch (e) { toast(hwPortMsg(e), true); const t = $('hwConnMsg'); if (t) t.textContent = hwPortMsg(e); }
+}
+async function hwSerialClose(quiet) {
+  const S = HW.serial; if (!S.on && !S.port) return; S.on = false;
+  try { S.reader && await S.reader.cancel(); } catch (e) {} try { S.writer && await S.writer.close(); } catch (e) {} try { S.port && await S.port.close(); } catch (e) {}
+  S.port = S.reader = S.writer = null; if (!quiet) toast('Disconnected.'); hwDrawConnect();
+}
+async function hwSerialSend() { const i = $('hwSend'), S = HW.serial; if (!S.on || !i.value) return; await S.writer.write(i.value + ($('hwEol').value === 'nl' ? '\n' : $('hwEol').value === 'crlf' ? '\r\n' : '')); i.value = ''; }
+async function hwSerialReset() { const S = HW.serial; if (!S.on) return; try { await S.port.setSignals({ dataTerminalReady: false, requestToSend: true }); await new Promise(r => setTimeout(r, 120)); await S.port.setSignals({ dataTerminalReady: true, requestToSend: false }); toast('Reset signal sent. Watch the log for the boot messages.'); } catch (e) { toast('This device does not support the reset signal.', true); } }
+function hwOnText(t) {
+  const S = HW.serial; S.last = Date.now(); S.buf += t; const parts = S.buf.split(/\r?\n/); S.buf = parts.pop();
+  parts.forEach(l => { S.lines.push(l); const nums = (l.match(/-?\d+(?:\.\d+)?(?:e[-+]?\d+)?/gi) || []).slice(0, 6).map(Number).filter(isFinite); if (nums.length && nums.length <= 6 && l.length < 160) nums.forEach((v, i) => { (S.series['ch' + i] = S.series['ch' + i] || []).push(v); if (S.series['ch' + i].length > 300) S.series['ch' + i].shift(); }); });
+  if (S.lines.length > 600) S.lines.splice(0, S.lines.length - 600);
+  hwPaintLog();
+}
+function hwPaintLog() {
+  const el = $('hwLog'); if (!el) return; const S = HW.serial, last = S.lines.slice(-200);
+  el.innerHTML = last.map(l => `<div class="${/error|fail|panic|brownout|guru|abort|watchdog|exception|crash/i.test(l) ? 'bad' : /warn|timeout|nan|retry/i.test(l) ? 'warn' : ''}">${esc(l)}</div>`).join('');
+  el.scrollTop = el.scrollHeight; hwDrawPlot();
+}
+function hwDrawPlot() {
+  const cv = $('hwPlot'); if (!cv) return; const g = cv.getContext('2d'), W = cv.width, Hh = cv.height; g.clearRect(0, 0, W, Hh);
+  const cols = ['#f3c623', '#4da3ff', '#3dd68c', '#ff6b6b', '#c084fc', '#fb923c'], ser = Object.entries(HW.serial.series);
+  if (!ser.length) { g.fillStyle = '#6b7280'; g.font = '12px sans-serif'; g.fillText('Numbers your device prints (like 23.5 or temp:23.5,hum:41) are drawn here.', 10, Hh / 2); return; }
+  const all = ser.flatMap(([, v]) => v), mn = Math.min(...all), mx = Math.max(...all), rg = mx - mn || 1;
+  ser.forEach(([k, v], si) => { g.strokeStyle = cols[si % cols.length]; g.lineWidth = 1.5; g.beginPath(); v.forEach((y, i) => { const px = i / Math.max(1, 299) * W, py = Hh - 8 - (y - mn) / rg * (Hh - 16); i ? g.lineTo(px, py) : g.moveTo(px, py); }); g.stroke(); });
+  g.fillStyle = '#9ca3af'; g.font = '10px sans-serif'; g.fillText(mx.toFixed(2), 4, 11); g.fillText(mn.toFixed(2), 4, Hh - 2);
+}
+async function hwUsbConnect() {
+  if (!navigator.usb) { toast('WebUSB is not available here. Use Chrome or Edge.', true); return; }
+  try { const d = await navigator.usb.requestDevice({ filters: [] }); HW.usb = { name: d.productName || 'Unnamed USB device', maker: d.manufacturerName || USB_VENDORS[d.vendorId] || 'Unknown maker', serial: d.serialNumber || 'none', vid: d.vendorId, pid: d.productId, cls: d.deviceClass, usb: d.usbVersionMajor + '.' + d.usbVersionMinor, cfgs: (d.configurations || []).length }; hwDrawConnect(); }
+  catch (e) { if (e.name !== 'NotFoundError') toast('USB: ' + (e.message || e.name), true); }
+}
+async function hwBtConnect() {
+  if (!navigator.bluetooth) { toast('Web Bluetooth is not available here. Use Chrome or Edge (not iPhone).', true); return; }
+  try {
+    const d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ['battery_service', 'device_information'] }); const info = { name: d.name || 'Unnamed device', id: d.id, battery: null, maker: null };
+    try { const srv = await d.gatt.connect(); try { const b = await (await srv.getPrimaryService('battery_service')).getCharacteristic('battery_level'); info.battery = (await b.readValue()).getUint8(0); } catch (e) {} try { const di = await srv.getPrimaryService('device_information'); const c = await di.getCharacteristic('manufacturer_name_string'); info.maker = new TextDecoder().decode(await c.readValue()); } catch (e) {} d.gatt.disconnect(); } catch (e) { info.err = 'Could not read details: ' + e.message; }
+    HW.bt = info; hwDrawConnect();
+  } catch (e) { if (e.name !== 'NotFoundError') toast('Bluetooth: ' + (e.message || e.name), true); }
+}
+
+/* ----- fault finder ----- */
+var HW_RULES = [
+  [/brown-?out|BOD detected/i, 'fault', 'Power dip (brownout)', 'The supply voltage dropped. Try a shorter/better USB cable or a powered hub, add a 100–470 µF capacitor between 3.3V/5V and GND, and keep motors or LED strips off the board’s own pins.'],
+  [/Guru Meditation|Backtrace:|abort\(\) was called|assert failed|Stack canary|LoadProhibited|StoreProhibited|IllegalInstruction|Fatal exception/i, 'fault', 'The program crashed', 'Usually a null pointer, an array that is too small, or a stack overflow. Paste the Backtrace into the ESP exception decoder or ask Knight AI below.'],
+  [/task_wdt|Task watchdog|watchdog|\bWDT\b|wdt reset/i, 'fault', 'Watchdog reset', 'A loop ran too long without giving the chip a break. Add delay(1) or yield() inside long loops, and avoid blocking waits.'],
+  [/out of memory|malloc failed|heap.*(low|fail|corrupt)|stack overflow|Free heap: ?\d{1,3}\b/i, 'fault', 'Memory problem', 'The board ran out of RAM. Store text in flash (F() macro), use smaller buffers, and avoid building large Strings in loops.'],
+  [/(sensor|device|module|chip|sd card|display|oled|bme|dht|mpu|ds18).{0,25}(not found|not detected|failed|error)|(not found|could not find|failed to find|no response).{0,25}(sensor|device|sd|display|address)|check wiring|init(ialization)? failed|failed to (init|begin|start)/i, 'fault', 'A sensor or module was not detected', 'Check power and GND, that SDA/SCL (or MOSI/MISO) are not swapped, 3.3 V versus 5 V, the I²C address (run an I²C scanner), and add 4.7 kΩ pull-ups on SDA and SCL.'],
+  [/overheat|too hot|thermal (shutdown|runaway)|temperature (too high|exceeded)/i, 'fault', 'Overheating', 'Switch it off and let it cool. Look for a short, a part getting hot, or a resistor too small for the load.'],
+  [/nack|i2c.{0,20}(error|fail|timeout)|bus error|crc (error|fail)|checksum (error|mismatch|fail)|framing error|parity error/i, 'warn', 'Communication errors (I²C / SPI / UART)', 'Wires may be loose or too long, or pull-ups are missing. Reseat the connections, shorten wires, and lower the bus speed.'],
+  [/time(d)? ?out/i, 'warn', 'Something timed out', 'The device waited for an answer that never came. Check the wiring and power of whatever it was talking to.'],
+  [/\bnan\b|\binf\b|-inf/i, 'warn', 'NaN or infinity in the readings', 'This comes from dividing by zero or a sensor that returned nothing. Check the sensor and guard the math.'],
+  [/wifi.{0,25}(fail|disconnect|timeout|lost)|connection (lost|failed|refused)|(could not|failed to) connect/i, 'warn', 'Network connection problem', 'Check the network name and password, use the 2.4 GHz band for ESP boards, and move closer to the router.'],
+  [/low battery|undervolt|battery (low|critical)/i, 'warn', 'Low battery or undervoltage', 'Charge or replace the battery. Low voltage makes sensors and radios misbehave.'],
+  [/sd.{0,12}(mount|fail|error)|mount failed/i, 'warn', 'SD card problem', 'Reseat the card, format it as FAT32, and check the CS pin number.'],
+];
+function hwAnalyze(lines, meta) {
+  meta = meta || {}; const out = [], text = lines.join('\n'), add = (sev, title, fix, ev) => out.push({ sev, title, fix, ev });
+  if (!lines.length) { add('info', 'No data to check yet', 'Connect a device and let it run for a few seconds, or paste a log.'); return out; }
+  const bad = (text.match(/[\uFFFD\u0000-\u0008\u000E-\u001F]/g) || []).length;
+  if (text.length > 40 && bad / text.length > 0.06) add('fault', 'The text is garbled', 'The baud rate probably does not match. Try 9600, 115200 or 74880 (ESP8266 boot), or the number in your code’s Serial.begin().');
+  HW_RULES.forEach(([re, sev, title, fix]) => { const hit = lines.find(l => re.test(l)); if (hit) add(sev, title, fix, hit.slice(0, 140)); });
+  const boots = lines.filter(l => /rst:0x|ets (Jun|Jan|Jul)|boot:0x|^\s*(booting|starting up|setup\b)/i.test(l)).length;
+  if (boots >= 3) add('fault', 'The board keeps restarting (boot loop)', 'It resets over and over. Common causes are a power dip, a crash right after start-up, or a pin that is pulled the wrong way at boot. Check the lines just before each restart.');
+  else if (boots >= 1) add('info', 'The board restarted', 'Normal after plugging in or pressing reset. If it happens by itself, look at the lines just before it.');
+  const nums = lines.map(l => { const m = l.match(/-?\d+(?:\.\d+)?/); return m && l.length < 80 ? +m[0] : null; }).filter(v => v !== null && isFinite(v));
+  if (nums.length >= 25) {
+    const mn = Math.min(...nums), mx = Math.max(...nums), mean = nums.reduce((a, b) => a + b, 0) / nums.length, sd = Math.sqrt(nums.reduce((a, b) => a + (b - mean) ** 2, 0) / nums.length);
+    if (mx === mn) add('warn', 'The reading never changes (stuck at ' + mn + ')', [0, 1023, 4095, 65535].includes(mn) ? 'A constant ' + mn + ' usually means the pin is floating or shorted to ' + (mn === 0 ? 'GND' : 'VCC') + '. Check the sensor wire and add a pull-up or pull-down.' : 'The sensor may be disconnected or the code is not updating the value.');
+    else if (sd > 0 && nums.filter(v => Math.abs(v - mean) > 6 * sd).length / nums.length > 0.03) add('warn', 'The readings have big random spikes', 'Likely electrical noise or a loose wire. Add a 0.1 µF capacitor near the sensor, shorten wires, and average several readings.');
+  }
+  if (meta.silentFor > 5000) add('fault', 'No data is arriving', 'Check: the baud rate matches Serial.begin(), TX and RX are crossed correctly, the board is running a sketch that prints, and the USB cable carries data (some cables are charge-only).');
+  if (!out.length) add('ok', 'No faults found in this log', 'Nothing in the text looks wrong. If something still misbehaves, describe it to Knight AI below.');
+  return out;
+}
+function hwFindingsHtml(list) { return list.map(f => `<div class="hw-fault ${f.sev}"><b>${f.sev === 'fault' ? 'Fault' : f.sev === 'warn' ? 'Warning' : f.sev === 'ok' ? 'OK' : 'Note'}</b><div>${esc(f.title)}<small>${esc(f.fix || '')}</small>${f.ev ? `<code class="hw-ev">${esc(f.ev)}</code>` : ''}</div></div>`).join(''); }
+setInterval(() => {                                                  // watches a live device and updates the fault list
+  const S = HW.serial; if (!S.on || !$('hardwarePage') || !$('hardwarePage').classList.contains('active')) return;
+  const f = hwAnalyze(S.lines.slice(-250), { silentFor: S.lines.length ? Date.now() - S.last : (Date.now() - S.last > 5000 ? 6000 : 0) }); HW.findings = f;
+  const box = $('hwLiveFaults'); if (box) box.innerHTML = hwFindingsHtml(f);
+  const tab = document.querySelector('[data-hw="faults"] .proj-tab-count'); if (tab) { const n = f.filter(x => x.sev === 'fault' || x.sev === 'warn').length; tab.textContent = n ? n : ''; }
+}, 2500);
+function hwAnalyzePaste() { const t = ($('hwPaste').value || '').split(/\r?\n/).filter(Boolean); $('hwPasteOut').innerHTML = hwFindingsHtml(hwAnalyze(t)); }
+function hwUseLive() { $('hwPaste').value = HW.serial.lines.slice(-300).join('\n'); hwAnalyzePaste(); }
+async function hwAskAIDevice() {
+  const out = $('hwDevAi'); out.innerHTML = '<em>Knight AI is reading the log…</em>';
+  const log = ($('hwPaste') && $('hwPaste').value || HW.serial.lines.slice(-120).join('\n')).slice(-6000), found = hwAnalyze(log.split(/\r?\n/).filter(Boolean)), note = ($('hwSymptom') && $('hwSymptom').value) || '';
+  try {
+    const r = await callAI([{ role: 'system', content: 'You are an experienced embedded-hardware engineer. A person connected a device and sent its serial log. Find the most likely cause of any fault, explain it simply, and give a short numbered list of checks and fixes (wiring, power, code). Keep it under 200 words.' }, { role: 'user', content: (note ? 'What is wrong according to the user: ' + note + '\n\n' : '') + 'Automatic findings:\n' + found.map(f => '- ' + f.title).join('\n') + '\n\nLog:\n' + log }]);
+    out.innerHTML = miniMarkdown(r.content);
+  } catch (e) { out.textContent = 'Knight AI could not answer: ' + ((e && e.message) || 'not connected. Press Connect Knight AI in Settings.'); }
+}
+
+/* ----- page shell ----- */
+function hwTab(t) { HW.tab = t; document.querySelectorAll('.hw-tabbtn').forEach(b => b.classList.toggle('on', b.dataset.hw === t)); ['sandbox', 'connect', 'faults'].forEach(k => { const el = $('hw-' + k); if (el) el.style.display = k === t ? 'block' : 'none'; }); if (t === 'sandbox') { hwBindSvg(); hwRun(); } if (t === 'connect') hwDrawConnect(); if (t === 'faults') { const p = $('hwPaste'); if (p && !p.value && HW.serial.lines.length) hwUseLive(); } }
+function hwDrawConnect() {
+  const el = $('hw-connect'); if (!el) return; const S = HW.serial, u = HW.usb, b = HW.bt;
+  el.innerHTML = `<div class="hw-cols"><div>
+    <h4 class="hw-h">Serial port (Arduino, ESP32, Pico, sensors)</h4>
+    <div class="hw-row"><select id="hwBaud">${[300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200, 230400, 460800, 921600].map(v => `<option ${v === 115200 ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      ${S.on ? '<button class="nav-cta" onclick="hwSerialClose()">Disconnect</button><button class="nav-cta" onclick="hwSerialReset()">Reset board</button>' : '<button class="nav-cta btn-golden" onclick="hwSerialConnect()">Connect a device</button>'}</div>
+    <p id="hwConnMsg" class="hw-hint">${S.on ? 'Connected: ' + esc(S.info) : 'Plug the device in by USB, press Connect, choose the port. Knight reads what it prints and checks it for faults.'}</p>
+    <div id="hwLog" class="hw-log"></div>
+    <div class="hw-row"><input id="hwSend" placeholder="Send text to the device…" onkeydown="if(event.key==='Enter')hwSerialSend()"><select id="hwEol"><option value="nl">+ newline</option><option value="crlf">+ CR LF</option><option value="none">no ending</option></select><button class="nav-cta" onclick="hwSerialSend()">Send</button></div>
+    <canvas id="hwPlot" width="640" height="130" class="hw-plot"></canvas>
+  </div><div>
+    <h4 class="hw-h">Live fault check</h4><div id="hwLiveFaults" class="hw-faults">${S.on ? '<p class="hw-hint">Checking the log…</p>' : '<p class="hw-hint">Connect a device to see live checks.</p>'}</div>
+    <h4 class="hw-h">USB device</h4><div class="hw-row"><button class="nav-cta" onclick="hwUsbConnect()">Look up a USB device</button></div>
+    ${u ? `<table class="hw-table"><tr><td>Name</td><td>${esc(u.name)}</td></tr><tr><td>Maker</td><td>${esc(u.maker)}</td></tr><tr><td>IDs</td><td>0x${u.vid.toString(16)} / 0x${u.pid.toString(16)}</td></tr><tr><td>USB version</td><td>${u.usb}</td></tr><tr><td>Serial no.</td><td>${esc(u.serial)}</td></tr></table>` : ''}
+    <h4 class="hw-h">Bluetooth device</h4><div class="hw-row"><button class="nav-cta" onclick="hwBtConnect()">Look up a Bluetooth device</button></div>
+    ${b ? `<table class="hw-table"><tr><td>Name</td><td>${esc(b.name)}</td></tr><tr><td>Maker</td><td>${esc(b.maker || 'not shared')}</td></tr><tr><td>Battery</td><td>${b.battery != null ? b.battery + ' %' : 'not shared'}</td></tr>${b.err ? `<tr><td colspan="2">${esc(b.err)}</td></tr>` : ''}</table>` : ''}
+    <p class="hw-hint">Browsers only list devices after you pick them in a pop-up. That is a safety rule, not a bug.</p>
+  </div></div>`;
+  hwPaintLog();
+}
+function renderHardware() {
+  const page = $('hwBody'); if (!page) return;
+  if (!page.dataset.built) {
+    page.dataset.built = '1'; hwLoad();
+    page.innerHTML = `<div class="hw-tabs"><button class="hw-tabbtn on" data-hw="sandbox" onclick="hwTab('sandbox')">Circuit sandbox</button><button class="hw-tabbtn" data-hw="connect" onclick="hwTab('connect')">Connect a device</button><button class="hw-tabbtn" data-hw="faults" onclick="hwTab('faults')">Fault finder <span class="proj-tab-count"></span></button></div>
+    <div id="hw-sandbox"><div class="hw-bar">${Object.keys(HW_PARTS).map(t => `<button class="nav-cta" onclick="hwAddPart('${t}')">+ ${HW_PARTS[t].name}</button>`).join('')}
+        <select onchange="if(this.value){hwPreset(this.value);this.value=''}"><option value="">Examples…</option>${Object.entries(HW_PRESETS).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join('')}</select><button class="nav-cta" onclick="hwClear()">Clear</button></div>
+      <div class="hw-grid"><div class="hw-canvas"><svg id="hwSvg" viewBox="0 0 900 520" preserveAspectRatio="xMidYMid meet"></svg></div>
+        <div class="hw-side"><div id="hwInspector" class="hw-card"></div><div class="hw-card"><h4>Live readings</h4><div id="hwReadout"></div></div>
+          <div class="hw-card"><h4>Faults and warnings</h4><div id="hwFaultsBox" class="hw-faults"></div><button class="nav-cta" onclick="hwAskAI()">Ask Knight AI to review</button><div id="hwAiOut" class="hw-ai"></div></div></div></div></div>
+    <div id="hw-connect" style="display:none"></div>
+    <div id="hw-faults" style="display:none"><div class="hw-cols"><div><h4 class="hw-h">Paste a log</h4><textarea id="hwPaste" class="hw-paste" placeholder="Paste what your device printed (serial monitor text, boot messages, error lines)…"></textarea>
+        <div class="hw-row"><button class="nav-cta btn-golden" onclick="hwAnalyzePaste()">Check for faults</button><button class="nav-cta" onclick="hwUseLive()">Use the live log</button></div><input id="hwSymptom" class="hw-sym" placeholder="What is going wrong? (optional) e.g. 'resets when the motor starts'"><button class="nav-cta" onclick="hwAskAIDevice()">Ask Knight AI to diagnose</button><div id="hwDevAi" class="hw-ai"></div></div>
+      <div><h4 class="hw-h">Findings</h4><div id="hwPasteOut" class="hw-faults"><p class="hw-hint">Results appear here.</p></div></div></div></div>`;
+  }
+  hwTab(HW.tab);
 }

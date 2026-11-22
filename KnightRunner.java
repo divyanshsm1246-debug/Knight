@@ -47,10 +47,65 @@ class RunController {
     }
 
     public static class RunRequest { public String language, code, stdin; }
+    public static class PinRequest { public String pin; }
+
+    /* ---------- terminal PIN ----------
+       The PIN lives only in the KNIGHT_TERMINAL_PIN setting on the server (never in a file or the website).
+       Unlocking gives a 30-minute token that /api/run requires. Five wrong tries lock that address out for 15 minutes.
+       If KNIGHT_TERMINAL_PIN is not set, the terminal stays locked: secure by default. */
+    private static final long TOKEN_MS = 30L * 60_000, LOCKOUT_MS = 15L * 60_000;
+    private final Map<String, Long> tokens = new ConcurrentHashMap<>();            // token -> expiry
+    private final Map<String, long[]> pinFails = new ConcurrentHashMap<>();         // ip -> [failures, lockedUntil]
+    private final java.security.SecureRandom rng = new java.security.SecureRandom();
+
+    private static byte[] sha(String s) {
+        try { return java.security.MessageDigest.getInstance("SHA-256").digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+        catch (Exception e) { throw new IllegalStateException(e); }
+    }
+    private boolean tokenOk(String t) {
+        if (t == null || t.isBlank()) return false;
+        Long exp = tokens.get(t);
+        if (exp == null) return false;
+        if (exp < System.currentTimeMillis()) { tokens.remove(t); return false; }
+        return true;
+    }
+
+    @PostMapping("/terminal/unlock")
+    ResponseEntity<?> unlock(@RequestBody PinRequest req, @RequestHeader(value = "X-Forwarded-For", required = false) String xff) {
+        String expected = System.getenv("KNIGHT_TERMINAL_PIN");
+        if (expected == null || expected.isBlank())
+            return ResponseEntity.status(503).body(Map.of("error", "The terminal PIN is not set on the server yet. Add KNIGHT_TERMINAL_PIN in the Render dashboard."));
+        String ip = xff == null ? "local" : xff.split(",")[0].trim();
+        long now = System.currentTimeMillis();
+        long[] f = pinFails.computeIfAbsent(ip, k -> new long[]{0, 0});
+        synchronized (f) {
+            if (f[1] > now) return ResponseEntity.status(429).body(Map.of("error", "Too many wrong PINs. Try again in " + ((f[1] - now) / 60000 + 1) + " minutes."));
+            String given = req == null || req.pin == null ? "" : req.pin;
+            if (!java.security.MessageDigest.isEqual(sha(given), sha(expected))) {
+                if (++f[0] >= 5) { f[1] = now + LOCKOUT_MS; f[0] = 0; }
+                try { Thread.sleep(700); } catch (InterruptedException ignored) { }          // slows guessing
+                return ResponseEntity.status(401).body(Map.of("error", "Wrong PIN."));
+            }
+            f[0] = 0;
+        }
+        byte[] raw = new byte[32]; rng.nextBytes(raw);
+        StringBuilder sb = new StringBuilder(); for (byte b : raw) sb.append(String.format("%02x", b));
+        tokens.values().removeIf(e -> e < now);
+        tokens.put(sb.toString(), now + TOKEN_MS);
+        return ResponseEntity.ok(Map.of("token", sb.toString(), "expiresInSeconds", TOKEN_MS / 1000));
+    }
+
+    @PostMapping("/terminal/lock")
+    ResponseEntity<?> lock(@RequestHeader(value = "X-Terminal-Token", required = false) String token) {
+        if (token != null) tokens.remove(token);
+        return ResponseEntity.ok(Map.of("locked", true));
+    }
 
     @PostMapping("/run")
     ResponseEntity<?> run(@RequestBody RunRequest req,
-                                            @RequestHeader(value = "X-Forwarded-For", required = false) String xff) {
+                                            @RequestHeader(value = "X-Forwarded-For", required = false) String xff,
+                                            @RequestHeader(value = "X-Terminal-Token", required = false) String token) {
+        if (!tokenOk(token)) return ResponseEntity.status(401).body(Map.of("error", "The terminal is locked. Enter the PIN to unlock it."));
         String ip = xff == null ? "local" : xff.split(",")[0].trim();
         if (tooMany(ip)) return ResponseEntity.status(429).body(Map.of("error", "Too many runs. Wait a few seconds."));
         if (req == null || req.code == null || req.code.length() > 100_000 || req.language == null)

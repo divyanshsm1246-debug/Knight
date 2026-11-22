@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="google-site-verification" content="PzLgqYBUaByz-BmGUqll6DpTp9etLUJiJSaHfO9DvkA">
+<script>if (location.protocol !== "file:") document.write('<base href="/">');</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Knight</title>
 <script>
@@ -156,6 +158,7 @@
     </button>
     <button type="button" class="nav-cta" style="width:100%; margin-top:8px;" onclick="openAccountUI()">Open an account with its ID</button>
     <button type="button" class="nav-cta" style="width:100%; margin-top:8px;" onclick="openBusinessUI()">Business access</button>
+    <button type="button" class="nav-cta" style="width:100%; margin-top:8px;" onclick="continueAsGuest()">Continue as guest</button>
   </div>
 </section>
 
@@ -240,6 +243,12 @@
       <h3>Arcade</h3>
       <p>A real playable memory-match game, built to test with your device's input mode.</p>
       <div class="enter-btn">Play Arcade <svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg></div>
+    </div>
+    <div class="dash-card theme-blue" tabindex="0" onclick="openKnightPage('hardwarePage')">
+      <div class="icon-box"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg></div>
+      <h3>Hardware</h3>
+      <p>Build circuits and watch them run, connect a real board, and let Knight find faults.</p>
+      <div class="enter-btn">Open Hardware <svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg></div>
     </div>
 
     <div class="dash-card theme-orange" tabindex="0" onclick="openKnightPage('knightAppPage')">
@@ -733,6 +742,17 @@
 
 <!-- ================= Terminal — real code execution ================= -->
 <div class="knight-page" id="terminalPage">
+  <div id="termLock" class="term-lock" style="display:flex;">
+    <div class="term-lock-card">
+      <div class="term-lock-ico"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
+      <h2>Terminal locked</h2>
+      <p>Enter the terminal PIN to continue. Nothing runs until the server accepts it.</p>
+      <input type="password" id="termPin" maxlength="256" autocomplete="off" spellcheck="false" placeholder="PIN" onkeydown="if(event.key==='Enter')termUnlockSubmit()">
+      <button class="submit-btn" id="termPinBtn" style="width:100%;" onclick="termUnlockSubmit()">Unlock</button>
+      <button class="nav-cta" style="width:100%;margin-top:8px;" onclick="closeKnightPage('terminalPage')">Back</button>
+      <p id="termPinStatus" class="term-lock-status"></p>
+    </div>
+  </div>
   <div class="page-topbar">
     <div class="page-back" onclick="closeKnightPage('terminalPage')"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></div>
     <div class="page-title" id="termPageTitle">Terminal</div>
@@ -1182,6 +1202,63 @@
   </div>
 </div>
 
+<div class="modal-overlay" id="callIncomingModal">
+  <div class="modal-content" style="max-width:380px; text-align:center;">
+    <div class="term-lock-ico" style="margin-bottom:12px"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l6-3v10l-6-3"/></svg></div>
+    <h2 style="margin-bottom:6px;"><span id="callIncomingName">Someone</span> is calling</h2>
+    <p style="font-size:.84rem;color:var(--text-secondary);margin-bottom:16px;">Video call with a shared code editor.</p>
+    <button class="submit-btn" style="width:100%;" onclick="acceptIncomingCall()">Answer</button>
+    <button class="nav-cta" style="width:100%;margin-top:8px;" onclick="declineIncomingCall()">Decline</button>
+  </div>
+</div>
+
+<div id="callOverlay" class="call-overlay" style="display:none;">
+  <div class="call-video">
+    <div class="call-head"><b id="callTitle">Video + code</b><span id="callStatus" class="call-status"></span></div>
+    <div class="call-stage"><video id="callRemote" autoplay playsinline></video><video id="callLocal" class="call-pip" autoplay playsinline muted></video></div>
+    <div class="call-controls">
+      <button id="callMicBtn" onclick="callToggle('mic')">Mic</button><button id="callCamBtn" onclick="callToggle('cam')">Camera</button>
+      <button onclick="callShareScreen()">Share screen</button><button class="end" onclick="endCall()">End call</button>
+    </div>
+  </div>
+  <div class="call-code">
+    <div class="call-code-head">
+      <select id="callProject" onchange="callPickFile(this.value)"></select>
+      <select id="callLang" onchange="callLangChange()"><option value="javascript">JavaScript</option><option value="python">Python</option><option value="typescript">TypeScript</option><option value="java">Java</option><option value="c">C</option><option value="cpp">C++</option><option value="go">Go</option><option value="rust">Rust</option><option value="php">PHP</option><option value="ruby">Ruby</option></select>
+      <button class="nav-cta btn-golden" onclick="callRun()">Run</button><button class="nav-cta" onclick="callSaveFile()">Save to project</button>
+    </div>
+    <div class="call-file"><span id="callFileName">Shared scratch file</span><span id="callTyping" class="call-typing"></span></div>
+    <textarea id="callCode" spellcheck="false" placeholder="Type here. Your friend sees it live, and you see theirs." oninput="onCodeInput()"></textarea>
+    <pre id="callOut" class="call-out">Output appears here for both of you.</pre>
+  </div>
+</div>
+
+<div class="modal-overlay" id="micAskModal">
+  <div class="modal-content" style="max-width:420px; text-align:center;">
+    <svg class="close-modal" onclick="micAskCancel()" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+    <div class="term-lock-ico" style="margin-bottom:12px"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
+    <h2 style="margin-bottom:8px;">Allow the microphone?</h2>
+    <p style="font-size:.86rem;color:var(--text-secondary);margin-bottom:6px;">Knight needs your microphone to hear “Hey Knight” and your commands.</p>
+    <p style="font-size:.8rem;color:var(--text-tertiary);margin-bottom:16px;">Next, your browser or phone will ask. Choose <b>Allow</b> (or <b>Allow while using the app</b>). You can turn it off any time.</p>
+    <button class="submit-btn" style="width:100%;" onclick="micAskContinue()">Continue</button>
+    <button class="nav-cta" style="width:100%;margin-top:8px;" onclick="micAskCancel()">Not now</button>
+  </div>
+</div>
+
+<div class="modal-overlay" id="micHelpModal">
+  <div class="modal-content" style="max-width:460px;">
+    <svg class="close-modal" onclick="closeModal('micHelpModal')" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+    <h2 style="margin-bottom:8px;">The microphone is blocked</h2>
+    <p style="font-size:.84rem;color:var(--text-secondary);margin-bottom:10px;">Knight cannot hear you because the microphone was blocked earlier. You need to switch it back on once:</p>
+    <ol style="font-size:.82rem;color:var(--text-secondary);line-height:1.7;padding-left:1.2em;margin-bottom:14px;">
+      <li><b>Chrome / Edge:</b> tap the lock or settings icon next to the address, open <b>Permissions</b> (or Site settings), set <b>Microphone</b> to <b>Allow</b>, then reload.</li>
+      <li><b>Installed app / Android:</b> Settings, Apps, Knight, Permissions, Microphone, <b>Allow</b>.</li>
+      <li><b>Windows / Mac app:</b> allow Knight in System Settings, Privacy, Microphone.</li>
+    </ol>
+    <button class="submit-btn" style="width:100%;" onclick="closeModal('micHelpModal'); startWake();">I allowed it, try again</button>
+  </div>
+</div>
+
 <div class="modal-overlay" id="followModal">
   <div class="modal-content" style="max-width:440px; text-align:center;">
     <div class="follow-ig"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r="1" fill="#fff" stroke="none"/></svg></div>
@@ -1283,28 +1360,20 @@
 
 <!-- ================= 404 — route not found ================= -->
 <div class="knight-page" id="notFoundPage">
-  <div class="nf-stage">
-    <div class="nf-headline">
-      <span class="nf-code">404</span>
-      <span class="nf-divider"></span>
-      <span class="nf-message">This page could not be found.</span>
-    </div>
-
+  <div class="nf-stage nf-big">
+    <svg class="nf-cube" viewBox="0 0 100 100" fill="none" stroke="#F3C623" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path d="M50 6 L94 27 L94 73 L50 94 L6 73 L6 27 Z"/><path d="M6 27 L50 48 L94 27"/><path d="M50 48 L50 94" stroke-dasharray="4 6"/></svg>
+    <div class="nf-headline"><span class="nf-code">404</span><span class="nf-divider"></span><span class="nf-message">This page could not be found.</span></div>
+    <p class="nf-sub">The address you opened is not one of Knight's pages. It may have a typo, or the page was moved.</p>
     <div class="nf-path"><span class="nf-path-label">requested</span><code id="notFoundPath">/</code></div>
-
+    <p id="nfSuggest" class="nf-suggest" style="display:none"></p>
     <div class="nf-actions">
-      <button class="nf-btn nf-btn-primary" onclick="goHome()">Back to Dashboard</button>
-      <button class="nf-btn" onclick="openCommandPalette()">Search all pages</button>
+      <button class="nf-btn nf-btn-primary" onclick="goHome()">Take me home</button>
+      <button class="nf-btn" onclick="history.length > 1 ? history.back() : goHome()">Go back</button>
+      <button class="nf-btn" onclick="if (me()) openCommandPalette(); else goHome()">Search all pages</button>
     </div>
-
-    <div class="nf-links">
-      <a onclick="openKnightPage('projectsPage')">Projects</a>
-      <a onclick="openKnightPage('studioPage')">Studio</a>
-      <a onclick="openKnightPage('terminalPage')">Terminal</a>
-      <a onclick="openKnightPage('socialPage')">Social</a>
-      <a onclick="openKnightPage('notesPage')">Notes</a>
-      <a onclick="openKnightPage('settingsPage')">Settings &amp; Guides</a>
-    </div>
+    <h3 class="nf-h">Pages that do exist</h3>
+    <div id="nfRoutes" class="nf-routes"></div>
+    <p class="nf-foot">Every page address ends with your Account ID, like <code>/terminal/KNT-AB12CD</code>. Sign in first if a page asks you to.</p>
   </div>
 </div>
 
@@ -1331,6 +1400,14 @@
   <span class="server-label" id="serverToggleLabel">Server off</span>
 </button>
 
+
+<div class="knight-page" id="hardwarePage">
+  <div class="page-topbar">
+    <div class="page-back" onclick="closeKnightPage('hardwarePage')"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></div>
+    <div class="page-title">Hardware analysis</div>
+  </div>
+  <div id="hwBody"></div>
+</div>
 
 <div class="knight-page" id="aboutPage">
   <div class="page-topbar">

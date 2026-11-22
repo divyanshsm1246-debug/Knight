@@ -2,8 +2,8 @@
   "name": "Knight",
   "short_name": "Knight",
   "description": "Build, ship and play together. Knight AI, repos, terminal and chat.",
-  "start_url": "./?source=app#/app",
-  "scope": "./",
+  "start_url": "/app?source=app",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#100f11",
   "theme_color": "#100f11",
@@ -30,11 +30,15 @@
   "shortcuts": [
     {
       "name": "Inbox",
-      "url": "./#/app"
+      "url": "/app"
     },
     {
       "name": "Terminal",
-      "url": "./#/terminal"
+      "url": "/terminal"
+    },
+    {
+      "name": "Hardware",
+      "url": "/hardware"
     }
   ]
 }

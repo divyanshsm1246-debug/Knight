@@ -1,5 +1,7 @@
 # Cloudflare Pages / Workers assets read this file automatically.
 /*
+  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
+  Content-Security-Policy: upgrade-insecure-requests
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   # SAMEORIGIN (not DENY) so Knight can show its own Notes and Arcade pages inside itself.

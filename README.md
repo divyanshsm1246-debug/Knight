@@ -77,3 +77,53 @@ understood instantly; anything else is interpreted by Knight AI into one of a fi
 jobs (open pages, run code, create projects) to the website window; if the website is closed the job waits and runs when you open it.
 Voice needs Chrome or Edge with the window open (browsers stop the microphone in the background). Permissions are browser permissions only.
 Modes: Balanced, Performance, Battery saver, Gaming, Code, Editing, Night, plus a one-tap Refresh clean-up.
+
+## Knight for Desktop (whole-device Hey Knight)
+`desktop/` is a real desktop app (Electron) for Windows, macOS and Linux. See `desktop/README.md`. Build with `cd desktop && npm install && npm run dist`,
+or push to GitHub and let `.github/workflows/desktop.yml` build all three installers. Put the Releases link in `frontend/config.js` as `desktopDownloadUrl`.
+
+## Security: terminal PIN and HTTPS
+- The Terminal asks for a PIN. The PIN is checked by the server against `KNIGHT_TERMINAL_PIN` (set it in the Render dashboard; it is not in any file).
+  A correct PIN gives a 30-minute token that the compiler endpoint requires. Five wrong tries lock an address out for 15 minutes.
+  The terminal locks again when you leave it, sign out, or after 30 minutes. If the PIN is not set, the terminal stays locked.
+- `_headers` sends HSTS and `upgrade-insecure-requests`, and the site upgrades an `http://` backend address to `https://` (and `ws://` to `wss://`) on https pages,
+  which is what phones require. Cloudflare and Render provide the https certificates.
+
+## Deploy checklist (do these in order)
+1. Backend: `backend/` needs `pom.xml` (see `pom.xml.example`), `Dockerfile` (see `Dockerfile.example`) and the three `.java` files under `src/main/java/com/knight/backend/`.
+2. Render dashboard: `DATABASE_URL`, `KNIGHT_ALLOWED_ORIGINS` (your site URL), `KNIGHT_TERMINAL_PIN`, `KNIGHT_ADMIN_CODE`. Redeploy.
+3. Website: copy `frontend/config.example.js` to `frontend/config.js`, set `apiBase` to the https Render URL, commit; Cloudflare redeploys.
+4. Run `node scripts/check-deploy.mjs https://YOUR-BACKEND https://YOUR-SITE` and fix anything marked FAIL.
+5. In the site: Settings > Multiplayer > Check connection shows the same checks in plain words.
+
+## Apps
+`desktop/` (Windows/macOS/Linux) and `android/` (phone) are real apps for whole-device "Hey Knight". Both build on GitHub (`.github/workflows`).
+iPhone cannot do this: Apple does not allow it.
+
+## Supabase (database + realtime connection, not sign-in)
+- **Database:** use your Supabase Postgres as the backend database. In the Render dashboard set `DATABASE_URL` to the Supabase connection string
+  (Project Settings > Database > Connection string > Session pooler, add `?sslmode=require`). The backend creates its own tables.
+  Then paste `backend/supabase-lockdown.sql` into the Supabase SQL editor and run it once, so the public key cannot read your tables.
+- **Realtime (chat, online dots, video calls):** `frontend/config.js` takes `supabaseUrl` and `supabaseKey` (the PUBLISHABLE key, see `config.example.js`).
+  When set, Knight uses Supabase Realtime instead of the WebSocket server. A key that starts with `sb_secret_` is refused by the site on purpose.
+- **Never** put the secret key in the website, in GitHub or in chat. If it was shared anywhere, rotate it in Supabase (Project Settings > API Keys).
+- Sign-in logic stays in `script.js` and the Java backend; Supabase Auth is not used.
+- Honest limit: Supabase channels used this way are not authenticated, so treat chat as private-ish, not secret. Knight does not store chat on Supabase.
+
+## Addresses (real paths)
+Pages live at real addresses such as `/terminal/KNT-AB12CD`, `/studio/KNT-AB12CD`, `/project/<project-id>`, `/hardware/KNT-AB12CD`. The ID is always your Account ID.
+Unknown addresses show a detailed 404 page, signed in or not. Cloudflare serves them with `not_found_handling: single-page-application` in `wrangler.jsonc`.
+Run locally with a server that falls back to index.html, for example `npx serve -s frontend`. Opening index.html as a file still works using #hash addresses.
+
+## Video + code together
+In Messages, open a friend and press **Video + code**. Video and the shared editor go straight between the two browsers (WebRTC). Calls use Google's public STUN
+server to find each other; on very strict networks a call may fail without a TURN server (not included).
+
+## Hardware analysis (/hardware)
+Circuit sandbox (battery, resistor, LED, diode, switch, bulb, buzzer) with a real DC simulator and fault warnings; connect a board over a serial port,
+USB or Bluetooth (Chrome or Edge); and a fault finder for logs. Serial and USB need https or localhost and a click to choose the device.
+
+## Google Search Console
+- The site carries `<meta name="google-site-verification" ...>` in `index.html`, and `frontend/google-site-verification.txt` holds the same value.
+- DNS method (needs your own domain): add a **TXT** record, Name `@`, Value `google-site-verification=PzLgqYBUaByz-BmGUqll6DpTp9etLUJiJSaHfO9DvkA`.
+  A `*.workers.dev` address has no DNS you control, so use the URL-prefix property with the HTML tag method instead; copy the tag Google shows you into `index.html` if it differs.
