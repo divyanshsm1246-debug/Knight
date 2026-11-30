@@ -1,0 +1,9 @@
+{
+  "name": "Knight",
+  "description": "Knight persistent workspace for developers, creators, hardware builders, and gamers — featuring voice-controlled Android & desktop command bridge, 29-language terminal & static linter, project version control, live HTML previewer, DC circuit sandbox, notes & mind maps, social/chat, and arcade.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "geolocation"
+  ]
+}

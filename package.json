@@ -1,31 +1,28 @@
 {
-  "name": "knight-desktop",
+  "name": "knight",
   "version": "1.0.0",
-  "description": "Knight for Desktop: Hey Knight over your whole device",
-  "main": "main.js",
+  "description": "Knight persistent workspace for developers, creators, hardware builders, and gamers",
+  "type": "module",
   "author": "Divyansh Gupta",
   "license": "UNLICENSED",
   "scripts": {
-    "prepare-app": "node scripts/prepare.js",
-    "start": "npm run prepare-app && electron .",
-    "dist": "npm run prepare-app && electron-builder"
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "build": "vite build",
+    "lint": "tsc --noEmit",
+    "preview": "vite preview --host 0.0.0.0 --port 3000"
   },
-  "dependencies": { "vosk-browser": "^0.0.8" },
-  "devDependencies": { "electron": "^33.2.0", "electron-builder": "^25.1.8" },
-  "build": {
-    "appId": "com.knight.desktop",
-    "productName": "Knight",
-    "files": ["main.js", "preload.js", "app/**/*"],
-    "directories": { "buildResources": "build", "output": "dist" },
-    "win": { "target": "nsis" },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
-    "mac": {
-      "target": "dmg",
-      "category": "public.app-category.developer-tools",
-      "extendInfo": {
-        "NSMicrophoneUsageDescription": "Knight listens for “Hey Knight” so you can control your computer by voice."
-      }
-    },
-    "linux": { "target": ["AppImage", "deb"], "category": "Development" }
+  "dependencies": {
+    "lucide-react": "^0.460.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.3"
   }
 }

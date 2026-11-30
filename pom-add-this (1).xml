@@ -1,5 +1,0 @@
-<!-- Add inside <dependencies> in backend/pom.xml (required for multiplayer): -->
-<dependency>
-  <groupId>org.springframework.boot</groupId>
-  <artifactId>spring-boot-starter-websocket</artifactId>
-</dependency>
